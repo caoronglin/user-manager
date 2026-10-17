@@ -45,6 +45,7 @@ async function harness(filename = 'access.jsx') {
     './health.jsx': { HealthCheckPage: 'HealthCheckPage' },
     // 同理：identity-admin.jsx 只是 App.jsx 的另一个页面组件，行为由 identity-admin.test.js 覆盖。
     './identity-admin.jsx': { WebUsersPage: 'WebUsersPage', SessionsPage: 'SessionsPage' },
+    './web-audit.jsx': { WebAuditPage: 'WebAuditPage' },
     './access.jsx': { MfaPage: 'MfaPage', ApiTokensPage: 'ApiTokensPage', NotificationsPage: 'NotificationsPage' },
   };
   const source = await readFile(new URL('../src/' + filename, import.meta.url), 'utf8');
