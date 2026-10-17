@@ -293,3 +293,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, .ant-select-focused 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+/* 管理体检页：只有汇总行布局与次要文字尺寸需要自定义，其余全部复用 antd 组件默认样式。 */
+.health-check-summary-row { display: flex; align-items: center; gap: 22px; flex-wrap: wrap; }
+.health-check-summary-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.health-check-summary-tags { display: flex; gap: 8px; flex-wrap: wrap; }
+.health-check-summary-tags .ant-tag { margin-inline-end: 0; }
+.health-check-summary-time { font-size: 12px; }
+.health-check-target { font-size: 12px; }
+@media (max-width: 720px) {
+  .health-check-summary-row { gap: 14px; align-items: flex-start; }
+}

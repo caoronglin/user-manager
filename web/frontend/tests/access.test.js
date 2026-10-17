@@ -41,6 +41,8 @@ async function harness(filename = 'access.jsx') {
     './api.js': { ...api, apiRequest: async (...args) => { calls.push(['request', ...args]); return request(...args); } },
     './App.jsx': { useLanguage: () => ({ text: (zh) => zh, language: 'zh' }) },
     './access-model.js': model, './ui.jsx': ui, './pages.jsx': pages,
+    // App.jsx 渲染的页面组件之一；这里只做链接桩，行为由 health.test.js 覆盖。
+    './health.jsx': { HealthCheckPage: 'HealthCheckPage' },
     './access.jsx': { MfaPage: 'MfaPage', ApiTokensPage: 'ApiTokensPage', NotificationsPage: 'NotificationsPage' },
   };
   const source = await readFile(new URL('../src/' + filename, import.meta.url), 'utf8');
@@ -135,6 +137,20 @@ test('revocation failures reject the confirmation promise for retry', async () =
   action.props.onClick();
   const options = h.calls.find(c => c[0] === 'confirm')[1];
   await assert.rejects(options.onOk(), /failed/);
+});
+test('notification type filter joins the query and resets the cursor stack', async () => {
+  const h = await harness();
+  h.setEndpoint({ data: { items: [{ id: 'n1', event_type: 'quota.warning' }], next_cursor: { created_at: 7, id: 'c' } }, loading: false, refresh() {} });
+  const render = () => h.render(h.pages.NotificationsPage, { capabilities: new Set() });
+  let tree = render();
+  assert.match(h.calls.at(-1)[1], /limit=100$/);
+  button(tree, '下一页').props.onClick();
+  tree = render();
+  assert.match(h.calls.at(-1)[1], /cursor_ts=7&cursor_id=c/);
+  const filter = nodes(tree, n => n.type === 'Select')[0];
+  filter.props.onChange('snapshot.stale');
+  render();
+  assert.equal(h.calls.at(-1)[1], '/api/notifications?limit=100&type=snapshot.stale');
 });
 test('token status distinguishes expiration boundary and revocation', () => {
   assert.equal(model.tokenStatus({ expires_at: 100 }, 99999), 'active');

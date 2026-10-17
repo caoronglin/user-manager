@@ -9,6 +9,7 @@ import {
   AuditPage, DashboardPage, HostsPage, LogsPage, ReportsPage, ResourcesPage, SmbPage, SystemPage, UsersPage, WeComSettingsPage,
 } from './pages.jsx';
 import { ApiTokensPage, MfaPage, NotificationsPage } from './access.jsx';
+import { HealthCheckPage } from './health.jsx';
 import { EmptyState, Icon, LoginPage, SnapshotStatus } from './ui.jsx';
 
 const { Header, Sider, Content } = Layout;
@@ -33,6 +34,8 @@ const NAV_ITEMS = [
     { key: 'tokens', zh: 'API Token', en: 'API tokens', capability: 'tokens.manage', icon: 'resources' },
     // MFA 是已登录用户的自助操作，没有 capability 门控；过滤逻辑放行无 capability 的项。
     { key: 'mfa', zh: '双重验证', en: 'Two-factor', icon: 'audit' },
+    // 管理体检同样是自助项：任何已登录用户都能跑，具体检查项在页面内按 capability 过滤。
+    { key: 'health', zh: '管理体检', en: 'Health check', icon: 'audit' },
   ] },
 ];
 
@@ -49,6 +52,7 @@ const PAGE_COMPONENTS = {
   notifications: NotificationsPage,
   tokens: ApiTokensPage,
   mfa: MfaPage,
+  health: HealthCheckPage,
   wecom: WeComSettingsPage,
 };
 
@@ -69,6 +73,12 @@ function AppContent({ dark, setDark }) {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [freshnessBySource, setFreshnessBySource] = useState({});
   const [loginNotice, setLoginNotice] = useState('');
+  // 折叠菜单的展开项改为受控：直接以 #/health、#/mfa、#/tokens 等 hash 进入时，
+  // 「系统与设置」分组也要自动展开，否则当前页在侧边栏里不可见。
+  const [openKeys, setOpenKeys] = useState(() => {
+    const parent = NAV_ITEMS.find((item) => item.children?.some((child) => child.key === readPage()));
+    return parent ? [parent.key] : [];
+  });
 
   const capabilities = useMemo(() => new Set(identity?.capabilities || []), [identity]);
   // 稳定引用：loadIdentity 通过 [text] 依赖它取最新语言，否则闭包会冻结在首次渲染的
@@ -132,6 +142,13 @@ function AppContent({ dark, setDark }) {
       if (fallback && page !== fallback) window.location.hash = `/${fallback}`;
     }
   }, [availableItems, availablePages, page]);
+
+  // 当前页属于某个折叠分组时，保证该分组处于展开状态（用户手动收起后，切页再展开）。
+  useEffect(() => {
+    const parent = NAV_ITEMS.find((item) => item.children?.some((child) => child.key === page));
+    if (!parent) return;
+    setOpenKeys((current) => (current.includes(parent.key) ? current : [...current, parent.key]));
+  }, [page]);
 
   const handleLogin = async (credentials) => {
     setLoginNotice('');
@@ -210,7 +227,8 @@ function AppContent({ dark, setDark }) {
     <Menu
       mode="inline"
       selectedKeys={active ? [active.key] : []}
-      defaultOpenKeys={active?.key === 'system' || active?.key === 'wecom' ? ['system-group'] : []}
+      openKeys={openKeys}
+      onOpenChange={(keys) => setOpenKeys(keys)}
       items={availableItems.map((item) => ({
         key: item.key,
         icon: <Icon name={item.icon} />,

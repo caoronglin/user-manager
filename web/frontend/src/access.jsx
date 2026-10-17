@@ -25,18 +25,40 @@ const SEVERITY_TAG = {
   critical: { color: 'magenta', zh: '严重', en: 'Critical' },
 };
 
+// 常用事件类型（服务端 event_type 取值）。当前页出现的类型也会并入候选，
+// 因此快照里的新类型同样可选。
+const EVENT_TYPE_LABELS = {
+  'security.login_failed': ['登录失败', 'Login failed'],
+  'security.account_locked': ['账户锁定', 'Account locked'],
+  'security.token_revoked': ['令牌撤销', 'Token revoked'],
+  'snapshot.stale': ['快照过期', 'Snapshot stale'],
+  'snapshot.recovered': ['快照恢复', 'Snapshot recovered'],
+  'host.offline': ['主机离线', 'Host offline'],
+  'host.recovered': ['主机恢复', 'Host recovered'],
+  'gpu.unavailable': ['GPU 不可用', 'GPU unavailable'],
+  'quota.warning': ['配额告警', 'Quota warning'],
+  'notification.test': ['固定模板测试', 'Fixed-template test'],
+};
+
 export function NotificationsPage({ capabilities }) {
   const { text, language } = useLanguage();
   const canManage = capabilities.has('notifications.manage');
   const [unreadOnly, setUnreadOnly] = useState(false);
+  const [eventType, setEventType] = useState('');
   const [busy, setBusy] = useState(false);
   const [toast, toastContext] = message.useMessage();
   const [cursors, setCursors] = useState([]);
-  const endpoint = notificationsUrl(unreadOnly, cursors.at(-1));
+  const endpoint = notificationsUrl(unreadOnly, cursors.at(-1), eventType);
   const inbox = useEndpoint(endpoint);
   const data = safeObject(inbox.data);
   const items = getArray(inbox.data, 'items');
   const unread = Number(data.unread || 0);
+  const typeOptions = [...new Set([...items.map((item) => item.event_type).filter(Boolean), ...Object.keys(EVENT_TYPE_LABELS)])]
+    .sort()
+    .map((value) => ({
+      value,
+      label: EVENT_TYPE_LABELS[value] ? `${text(EVENT_TYPE_LABELS[value][0], EVENT_TYPE_LABELS[value][1])} (${value})` : value,
+    }));
 
   const act = async (path, body, successText) => {
     setBusy(true);
@@ -120,12 +142,27 @@ export function NotificationsPage({ capabilities }) {
         )}
       />
       <ContentCard>
+        <div className="filter-row" style={{ marginBottom: 16 }}>
+          <Select
+            value={eventType || undefined}
+            onChange={(value) => { setEventType(value || ''); setCursors([]); }}
+            allowClear
+            showSearch
+            optionFilterProp="label"
+            placeholder={text('全部事件类型', 'All event types')}
+            aria-label={text('按事件类型筛选', 'Filter by event type')}
+            options={typeOptions}
+            style={{ minWidth: 240 }}
+          />
+        </div>
         <DataState
           loading={inbox.loading}
           error={inbox.error}
           onRetry={inbox.refresh}
           empty={!items.length}
-          emptyTitle={unreadOnly ? text('没有未读通知', 'No unread notifications') : text('暂无通知', 'No notifications')}
+          emptyTitle={eventType
+            ? text('没有该类型的事件', 'No events of this type')
+            : unreadOnly ? text('没有未读通知', 'No unread notifications') : text('暂无通知', 'No notifications')}
         >
           <Table
             className="data-table"

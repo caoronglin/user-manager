@@ -20,6 +20,41 @@ function list(value, keys = []) {
   return [];
 }
 
+// 客户端过滤：忽略大小写地匹配给定字段；关键词为空时直接返回原列表。
+function filterByText(rows, needle, fields) {
+  const term = String(needle || '').trim().toLowerCase();
+  if (!term) return rows;
+  return rows.filter((row) => fields.some((field) => String(row?.[field] ?? '').toLowerCase().includes(term)));
+}
+
+// 表格分页：页大小固定，showTotal 使用双语文案（DataTable 会把该对象透传给 antd Table）。
+function pagedPagination(text, pageSize = 20) {
+  return {
+    pageSize,
+    showSizeChanger: false,
+    showTotal: (total, range) => text(`${range[0]}–${range[1]} / 共 ${total} 条`, `${range[0]}–${range[1]} of ${total}`),
+  };
+}
+
+// 排序用时间值：秒/毫秒时间戳与日期字符串统一归一到毫秒，非法值按 0 处理。
+function timeValue(value) {
+  const numeric = typeof value === 'number' ? value : Number(value);
+  if (Number.isFinite(numeric)) return Math.abs(numeric) < 1e12 ? numeric * 1000 : numeric;
+  const parsed = Date.parse(String(value ?? ''));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+// 审计时间筛选：仅接受 YYYY-MM-DD 或 YYYY-MM-DD HH:MM[:SS]；非法输入视为未填写。
+// 服务端用字符串比较 timestamp（采集器写入 YYYY-MM-DD HH:MM:SS），因此只填日期的
+// 结束值补成当天 23:59:59，避免整天被排除。
+const AUDIT_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/;
+
+function auditDateInput(value, endOfDay) {
+  const raw = String(value || '').trim().replace('T', ' ');
+  if (!AUDIT_DATE_PATTERN.test(raw)) return '';
+  return endOfDay && raw.length === 10 ? `${raw} 23:59:59` : raw;
+}
+
 function systemFilesystems(data) {
   const ops = safeObject(data?.ops);
   return list(ops.filesystems, ['mounts']).length
@@ -62,7 +97,6 @@ export function DashboardPage({ capabilities }) {
   const reboot = valueAt(data, 'ops.apt.reboot_required');
   const latest = system.freshness || users.freshness || resources.freshness || hosts.freshness || audit.freshness;
   const accessibleResources = [system, users, resources, hosts, audit].filter((item) => item.response || item.error);
-  const loading = accessibleResources.some((item) => item.loading);
   const errorCount = accessibleResources.filter((item) => item.error).length;
   return (
     <>
@@ -124,10 +158,13 @@ export function DashboardPage({ capabilities }) {
 }
 
 export function UsersPage({ capabilities }) {
-  const { text, language } = useLanguage();
+  const { text } = useLanguage();
   const users = useEndpoint('/api/users', capabilities.has('users.read'));
   const rows = getArray(users.data, 'users');
   const [selected, setSelected] = useState(null);
+  const [search, setSearch] = useState('');
+  const filtered = useMemo(() => filterByText(rows, search, ['username', 'home', 'mountpoint']), [rows, search]);
+  const total = users.data?.count ?? rows.length;
   const columns = [
     { title: text('用户名', 'Username'), dataIndex: 'username', key: 'username', render: (value) => <Text strong>{value || '—'}</Text> },
     { title: text('主目录', 'Home directory'), dataIndex: 'home', key: 'home', render: (value) => value || '—' },
@@ -138,8 +175,19 @@ export function UsersPage({ capabilities }) {
     <PageHeader title={text('用户与配额', 'Users & quota')} description={text('查看受管 Linux 用户及其存储配额。', 'View managed Linux users and their storage quotas.')} freshness={users.freshness} />
     <FreshnessAlert freshness={users.freshness} />
     <DataState loading={users.loading} error={users.error} onRetry={users.refresh} empty={!users.loading && !users.error && rows.length === 0} emptyTitle={text('没有受管用户', 'No managed users found')}>
-      <ContentCard title={text('用户列表', 'Users')} extra={<Text type="secondary">{users.data?.count ?? rows.length} {text('个用户', 'users')}</Text>}>
-        <DataTable dataSource={rows.map((row, index) => ({ ...row, key: row.username || index }))} columns={columns} />
+      <ContentCard title={text('用户列表', 'Users')} extra={<Text type="secondary" aria-live="polite">{text(`过滤后 ${filtered.length} / 共 ${total} 个用户`, `${filtered.length} of ${total} users`)}</Text>}>
+        <div className="filter-row" style={{ marginBottom: 14 }}>
+          <Input.Search
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            allowClear
+            placeholder={text('按用户名、主目录或挂载点搜索', 'Search by username, home or mount point')}
+            aria-label={text('搜索用户', 'Search users')}
+          />
+        </div>
+        {filtered.length === 0
+          ? <EmptyState title={text('没有匹配的用户', 'No matching users')} description={text('换个关键词，或清空搜索框查看全部用户。', 'Try another keyword, or clear the search to see every user.')} />
+          : <DataTable dataSource={filtered.map((row, index) => ({ ...row, key: row.username || row.home || index }))} columns={columns} pagination={pagedPagination(text)} />}
       </ContentCard>
     </DataState>
     <Drawer
@@ -176,6 +224,9 @@ export function ResourcesPage() {
   const { text } = useLanguage();
   const resource = useEndpoint('/api/resources/summary');
   const rows = getArray(resource.data, 'users');
+  const [search, setSearch] = useState('');
+  const filtered = useMemo(() => filterByText(rows, search, ['username']), [rows, search]);
+  const total = resource.data?.count ?? rows.length;
   const columns = [
     { title: text('用户名', 'Username'), dataIndex: 'username', key: 'username', render: (value) => <Text strong>{value || '—'}</Text> },
     { title: 'UID', dataIndex: 'uid', key: 'uid' },
@@ -187,8 +238,19 @@ export function ResourcesPage() {
     <PageHeader title={text('资源用量', 'Resource usage')} description={text('用户级 CPU 与内存限制概览。', 'Overview of per-user CPU and memory limits.')} freshness={resource.freshness} />
     <FreshnessAlert freshness={resource.freshness} />
     <DataState loading={resource.loading} error={resource.error} onRetry={resource.refresh} empty={!resource.loading && !resource.error && rows.length === 0} emptyTitle={text('资源快照中没有用户记录', 'No user records in the resource snapshot')}>
-      <ContentCard title={text('用户资源限制', 'User resource limits')} extra={<Text type="secondary">{resource.data?.count ?? rows.length} {text('条记录', 'records')}</Text>}>
-        <DataTable dataSource={rows.map((row, index) => ({ ...row, key: row.username || index }))} columns={columns} />
+      <ContentCard title={text('用户资源限制', 'User resource limits')} extra={<Text type="secondary" aria-live="polite">{text(`过滤后 ${filtered.length} / 共 ${total} 条记录`, `${filtered.length} of ${total} records`)}</Text>}>
+        <div className="filter-row" style={{ marginBottom: 14 }}>
+          <Input.Search
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            allowClear
+            placeholder={text('按用户名搜索', 'Search by username')}
+            aria-label={text('搜索用户资源限制', 'Search user resource limits')}
+          />
+        </div>
+        {filtered.length === 0
+          ? <EmptyState title={text('没有匹配的用户', 'No matching users')} description={text('换个关键词，或清空搜索框查看全部记录。', 'Try another keyword, or clear the search to see every record.')} />
+          : <DataTable dataSource={filtered.map((row, index) => ({ ...row, key: row.username || index }))} columns={columns} pagination={pagedPagination(text)} />}
       </ContentCard>
     </DataState>
   </>;
@@ -212,13 +274,13 @@ export function SmbPage() {
         </div>
         <div className="dashboard-grid">
           <ContentCard title={text('共享目录', 'Shares')} extra={<Text type="secondary">{shares.length}</Text>}>
-            {shares.length ? <DataTable dataSource={shares.map((row, index) => ({ ...row, key: row.name || index }))} columns={[
+            {shares.length ? <DataTable dataSource={shares.map((row, index) => ({ ...row, key: row.name || index }))} pagination={pagedPagination(text, 10)} columns={[
               { title: text('共享名', 'Name'), dataIndex: 'name', key: 'name', render: (value) => <Text strong>{value || '—'}</Text> },
               { title: text('路径', 'Path'), dataIndex: 'path', key: 'path', render: (value) => value || '—' },
             ]} /> : <EmptyState title={text('没有共享目录记录', 'No share records')} />}
           </ContentCard>
           <ContentCard title={text('SMB 用户', 'SMB users')} extra={<Text type="secondary">{users.length}</Text>}>
-            {users.length ? <DataTable dataSource={users.map((user, index) => ({ name: String(user), key: `${user}-${index}` }))} columns={[{ title: text('用户名', 'Username'), dataIndex: 'name', key: 'name' }]} /> : <EmptyState title={text('没有 SMB 用户记录', 'No SMB user records')} />}
+            {users.length ? <DataTable dataSource={users.map((user, index) => ({ name: String(user), key: `${user}-${index}` }))} pagination={pagedPagination(text, 10)} columns={[{ title: text('用户名', 'Username'), dataIndex: 'name', key: 'name' }]} /> : <EmptyState title={text('没有 SMB 用户记录', 'No SMB user records')} />}
           </ContentCard>
         </div>
       </>}
@@ -352,16 +414,30 @@ export function ReportsPage() {
   const { text, language } = useLanguage();
   const reports = useEndpoint('/api/reports');
   const rows = getArray(reports.data, 'reports');
+  const [search, setSearch] = useState('');
+  const filtered = useMemo(() => filterByText(rows, search, ['name']), [rows, search]);
+  const total = reports.data?.count ?? rows.length;
   return <>
     <PageHeader title={text('报告', 'Reports')} description={text('报告文件索引仅包含元数据，不提供文件内容读取。', 'The report index contains metadata only; report contents are not exposed.')} freshness={reports.freshness} actions={<ExportLink endpoint="/api/reports/export?format=csv" filename="reports.csv" />} />
     <FreshnessAlert freshness={reports.freshness} />
     <DataState loading={reports.loading} error={reports.error} onRetry={reports.refresh} empty={!reports.loading && !reports.error && rows.length === 0} emptyTitle={text('没有报告索引', 'No reports in the index')}>
-      <ContentCard title={text('报告索引', 'Report index')} extra={<Text type="secondary">{reports.data?.count ?? rows.length} {text('份报告', 'reports')}</Text>}>
-        <DataTable dataSource={rows.map((row, index) => ({ ...row, key: `${row.name || 'report'}-${index}` }))} columns={[
-          { title: text('文件名', 'Name'), dataIndex: 'name', key: 'name', render: (value) => <Text strong>{value || '—'}</Text> },
-          { title: text('大小', 'Size'), dataIndex: 'size_bytes', key: 'size_bytes', render: (value) => formatBytes(value, language) },
-          { title: text('修改时间', 'Modified'), dataIndex: 'modified_at', key: 'modified_at', render: (value) => formatTime(value, language) },
-        ]} />
+      <ContentCard title={text('报告索引', 'Report index')} extra={<Text type="secondary" aria-live="polite">{text(`过滤后 ${filtered.length} / 共 ${total} 份报告`, `${filtered.length} of ${total} reports`)}</Text>}>
+        <div className="filter-row" style={{ marginBottom: 14 }}>
+          <Input.Search
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            allowClear
+            placeholder={text('按文件名搜索', 'Search by file name')}
+            aria-label={text('搜索报告', 'Search reports')}
+          />
+        </div>
+        {filtered.length === 0
+          ? <EmptyState title={text('没有匹配的报告', 'No matching reports')} description={text('换个关键词，或清空搜索框查看全部报告。', 'Try another keyword, or clear the search to see every report.')} />
+          : <DataTable dataSource={filtered.map((row, index) => ({ ...row, key: `${row.name || 'report'}-${index}` }))} pagination={pagedPagination(text)} columns={[
+            { title: text('文件名', 'Name'), dataIndex: 'name', key: 'name', render: (value) => <Text strong>{value || '—'}</Text> },
+            { title: text('大小', 'Size'), dataIndex: 'size_bytes', key: 'size_bytes', render: (value) => formatBytes(value, language) },
+            { title: text('修改时间', 'Modified'), dataIndex: 'modified_at', key: 'modified_at', sorter: (a, b) => timeValue(a.modified_at) - timeValue(b.modified_at), defaultSortOrder: 'descend', render: (value) => formatTime(value, language) },
+          ]} />}
       </ContentCard>
     </DataState>
   </>;
@@ -369,8 +445,8 @@ export function ReportsPage() {
 
 export function AuditPage() {
   const { text, language } = useLanguage();
-  const [formValues, setFormValues] = useState({ user: '', action: '', result: '' });
-  const [applied, setApplied] = useState({ user: '', action: '', result: '' });
+  const [formValues, setFormValues] = useState({ user: '', action: '', result: '', from: '', to: '' });
+  const [applied, setApplied] = useState({ user: '', action: '', result: '', from: '', to: '' });
   const [cursor, setCursor] = useState(0);
   const query = queryString({ ...applied, limit: 50, cursor });
   const audit = useEndpoint(`/api/audit?${query}`);
@@ -378,7 +454,20 @@ export function AuditPage() {
   const total = audit.data?.total_matched || 0;
   const nextCursor = audit.data?.next_cursor;
   const exportQuery = queryString({ ...applied, format: 'csv' });
-  const applyFilters = () => { setApplied(formValues); setCursor(0); };
+  // 非法日期不参与查询：应用时回退为空，等价于「不按时间过滤」。
+  const fromValue = auditDateInput(formValues.from, false);
+  const toValue = auditDateInput(formValues.to, true);
+  const rangeInvalid = Boolean(formValues.from.trim() && !fromValue) || Boolean(formValues.to.trim() && !toValue);
+  const applyFilters = () => {
+    setApplied({
+      user: formValues.user.trim(),
+      action: formValues.action.trim(),
+      result: formValues.result,
+      from: fromValue,
+      to: toValue,
+    });
+    setCursor(0);
+  };
   return <>
     <PageHeader title={text('审计记录', 'Audit')} description={text('查询只读审计摘要；详情文本不会在此展示。', 'Search the read-only audit summary. Detail text is not exposed here.')} freshness={audit.freshness} actions={<ExportLink endpoint={`/api/audit/export?${exportQuery}`} filename="audit.csv" />} />
     <FreshnessAlert freshness={audit.freshness} />
@@ -387,8 +476,13 @@ export function AuditPage() {
         <Input value={formValues.user} onChange={(event) => setFormValues((current) => ({ ...current, user: event.target.value }))} placeholder={text('用户', 'User')} aria-label={text('按用户筛选', 'Filter by user')} />
         <Input value={formValues.action} onChange={(event) => setFormValues((current) => ({ ...current, action: event.target.value }))} placeholder={text('操作', 'Action')} aria-label={text('按操作筛选', 'Filter by action')} />
         <Select value={formValues.result || undefined} onChange={(value) => setFormValues((current) => ({ ...current, result: value || '' }))} allowClear placeholder={text('全部结果', 'Any result')} aria-label={text('按结果筛选', 'Filter by result')} options={[{ value: 'success', label: text('成功', 'Success') }, { value: 'failure', label: text('失败', 'Failure') }]} />
+        <Input value={formValues.from} onChange={(event) => setFormValues((current) => ({ ...current, from: event.target.value }))} placeholder={text('起始日期 YYYY-MM-DD', 'From YYYY-MM-DD')} aria-label={text('按起始日期筛选', 'Filter by start date')} />
+        <Input value={formValues.to} onChange={(event) => setFormValues((current) => ({ ...current, to: event.target.value }))} placeholder={text('结束日期 YYYY-MM-DD', 'To YYYY-MM-DD')} aria-label={text('按结束日期筛选', 'Filter by end date')} />
         <Button type="primary" htmlType="submit">{text('应用筛选', 'Apply filters')}</Button>
       </form>
+      <div className="card-footnote" role="status">{rangeInvalid
+        ? text('日期格式无法识别，已忽略该条件；请使用 YYYY-MM-DD。', 'Unrecognised date ignored. Use YYYY-MM-DD.')
+        : text('时间范围按天比较；只填结束日期时包含当天。', 'Dates are compared by day; an end date includes the whole day.')}</div>
     </ContentCard>
     <ContentCard title={text('审计事件', 'Audit events')} extra={<Text type="secondary" aria-live="polite" aria-atomic="true">{text(`匹配 ${total} 条`, `${total} matched`)}</Text>}>
       <DataState loading={audit.loading} error={audit.error} onRetry={audit.refresh} empty={!audit.loading && !audit.error && rows.length === 0} emptyTitle={text('没有匹配的审计事件', 'No matching audit events')}>

@@ -1,9 +1,11 @@
 import { queryString } from './api.js';
 
-export function notificationsUrl(unreadOnly, cursor) {
+// type 为空/未选时不写入查询串，未筛选的 URL 保持与之前完全一致。
+export function notificationsUrl(unreadOnly, cursor, type) {
   return '/api/notifications?' + queryString({
     unread: unreadOnly ? 1 : undefined,
     limit: 100,
+    type: type || undefined,
     cursor_ts: cursor?.created_at,
     cursor_id: cursor?.id,
   });
