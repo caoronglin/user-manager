@@ -9,16 +9,31 @@ const { Text } = Typography;
 // 检查项清单：capability 为 null 的项对所有已登录用户可见（与「双重验证」一样是自助项），
 // 其余项没有对应 capability 时标记为 skipped 并且根本不发请求——体检结果因此只反映
 // 当前账号真正能看见的东西，不会把「无权限」误报成「故障」。
+//
+// 快照类检查不再逐接口探测：一次 `GET /api/checkup` 拿到后端按 capability 过滤后的
+// 新鲜度汇总（以及 manifest 总状态），下面这些项从同一份响应里派生，仅用于逐项展示。
+const SNAPSHOT_CHECKS = [
+  { kind: 'system', capability: 'dashboard.read', zh: '系统快照', en: 'System snapshot' },
+  { kind: 'users', capability: 'users.read', zh: '用户快照', en: 'User snapshot' },
+  { kind: 'resources', capability: 'resource.read', zh: '资源快照', en: 'Resource snapshot' },
+  { kind: 'smb', capability: 'smb.read', zh: 'SMB 快照', en: 'SMB snapshot' },
+  { kind: 'hosts', capability: 'hosts.read', zh: '主机快照', en: 'Host snapshot' },
+  { kind: 'gpu', capability: 'gpu.read', zh: 'GPU 快照', en: 'GPU snapshot' },
+  { kind: 'reports', capability: 'reports.read', zh: '报告索引', en: 'Report index' },
+];
+
 const CHECKS = [
   { key: 'service', kind: 'health', path: '/api/health', capability: null, zh: '服务连通性', en: 'Service reachability' },
   { key: 'session', kind: 'session', path: null, capability: null, zh: '当前会话', en: 'Current session' },
-  { key: 'system', kind: 'snapshot', path: '/api/system-summary', capability: 'dashboard.read', zh: '系统快照', en: 'System snapshot' },
-  { key: 'users', kind: 'snapshot', path: '/api/users', capability: 'users.read', zh: '用户快照', en: 'User snapshot' },
-  { key: 'resources', kind: 'snapshot', path: '/api/resources/summary', capability: 'resource.read', zh: '资源快照', en: 'Resource snapshot' },
-  { key: 'smb', kind: 'snapshot', path: '/api/smb/status', capability: 'smb.read', zh: 'SMB 快照', en: 'SMB snapshot' },
-  { key: 'hosts', kind: 'snapshot', path: '/api/hosts', capability: 'hosts.read', zh: '主机快照', en: 'Host snapshot' },
-  { key: 'gpu', kind: 'snapshot', path: '/api/hosts/local/gpu', capability: 'gpu.read', zh: 'GPU 快照', en: 'GPU snapshot' },
-  { key: 'reports', kind: 'snapshot', path: '/api/reports', capability: 'reports.read', zh: '报告索引', en: 'Report index' },
+  { key: 'checkup', kind: 'checkup', path: '/api/checkup', capability: 'dashboard.read', zh: '后端汇总', en: 'Backend aggregate' },
+  ...SNAPSHOT_CHECKS.map((check) => ({
+    key: check.kind,
+    kind: 'snapshot',
+    path: `/api/checkup#${check.kind}`,
+    capability: check.capability,
+    zh: check.zh,
+    en: check.en,
+  })),
   // 这三项读的是 Web 自身数据库配置，不是采集器快照，响应里没有 meta.freshness；
   // 用 kind: 'api' 表示「接口可访问即健康」，避免把正常响应误判成「快照未生成」。
   { key: 'notifications', kind: 'api', path: '/api/notifications/unread-count', capability: 'notifications.read', zh: '通知收件箱', en: 'Notification inbox', describe: (data, text) => `${text('未读通知', 'Unread notifications')} ${Number(data?.unread ?? 0)}` },
@@ -47,9 +62,32 @@ function summarize(results) {
   return { pass, warn, fail, skipped, percent: scored ? Math.round((pass / scored) * 100) : 0 };
 }
 
+function uptimeLabel(seconds) {
+  const value = Number(seconds);
+  if (!Number.isFinite(value) || value < 0) return '—';
+  if (value < 60) return `${Math.floor(value)}s`;
+  if (value < 3600) return `${Math.floor(value / 60)}m`;
+  return `${Math.floor(value / 3600)}h ${Math.floor((value % 3600) / 60)}m`;
+}
+
+function snapshotFreshness(checkup, kind) {
+  const entries = Array.isArray(checkup?.data?.snapshots) ? checkup.data.snapshots : [];
+  return entries.find((entry) => entry?.kind === kind)?.freshness;
+}
+
+function freshnessDetail(freshness, text, language) {
+  if (freshness?.present && !freshness.stale) {
+    return `${freshnessLabel(freshness, language)} · ${formatTime(freshness.generated_at, language)}`;
+  }
+  if (!freshness?.present) {
+    return text('采集器尚未生成该快照', 'The collector has not produced this snapshot yet');
+  }
+  return `${freshnessLabel(freshness, language)} · ${formatTime(freshness.generated_at, language)}`;
+}
+
 // 单项检查。每个检查各自 try/catch：一个接口挂掉只让这一项变成 fail，
 // 其余检查照常返回，页面也照常渲染。
-async function executeCheck(check, { allowed, identity, text, language }) {
+async function executeCheck(check, { allowed, identity, text, language, checkup }) {
   const name = text(check.zh, check.en);
   const base = { key: check.key, name, path: check.path || '', capability: check.capability || '' };
   if (check.capability && !allowed.has(check.capability)) {
@@ -77,6 +115,46 @@ async function executeCheck(check, { allowed, identity, text, language }) {
     };
   }
 
+  if (check.kind === 'checkup') {
+    if (checkup.status === 'skipped') {
+      return { ...base, state: 'skipped', detail: text('当前账号没有汇总查看权限', 'This account cannot view the aggregate check'), ms: 0 };
+    }
+    if (checkup.status === 'error') {
+      return { ...base, state: 'fail', detail: `${text('汇总接口不可用', 'The aggregate endpoint is unavailable')} · ${checkup.error?.message || ''}`.trim(), ms: checkup.ms };
+    }
+    const data = checkup.data || {};
+    const manifestFreshness = data.manifest?.freshness;
+    const overall = data.manifest?.overall;
+    const detail = [
+      `User Manager ${data.version || '—'}`,
+      `${text('运行', 'Uptime')} ${uptimeLabel(data.uptime_seconds)}`,
+      `manifest: ${manifestFreshness?.present ? (overall || '—') : text('缺失', 'missing')}`,
+    ].join(' · ');
+    if (!manifestFreshness?.present) {
+      return { ...base, state: 'warn', detail, ms: checkup.ms };
+    }
+    if (overall === 'fresh' && !manifestFreshness.stale) {
+      return { ...base, state: 'pass', detail, ms: checkup.ms };
+    }
+    return { ...base, state: 'warn', detail, ms: checkup.ms };
+  }
+
+  if (check.kind === 'snapshot') {
+    // 快照状态从聚合响应派生：汇总失败时这一项无法判定，记 skipped 而不是伪造成 fail。
+    if (checkup.status === 'skipped') {
+      return { ...base, state: 'skipped', detail: text('当前账号没有汇总查看权限', 'This account cannot view the aggregate check'), ms: 0 };
+    }
+    if (checkup.status === 'error') {
+      return { ...base, state: 'skipped', detail: text('汇总接口不可用，未能判定该快照', 'The aggregate endpoint failed, so this snapshot could not be judged'), ms: 0 };
+    }
+    const freshness = snapshotFreshness(checkup, check.key);
+    if (!freshness) {
+      return { ...base, state: 'warn', detail: text('汇总响应中未包含该快照（可能无权限或未注册）', 'The aggregate response did not include this snapshot (no capability or not registered)'), ms: 0 };
+    }
+    const state = freshness.present && !freshness.stale ? 'pass' : 'warn';
+    return { ...base, state, detail: freshnessDetail(freshness, text, language), ms: 0 };
+  }
+
   const startedAt = Date.now();
   try {
     const response = await apiRequest(check.path);
@@ -90,19 +168,9 @@ async function executeCheck(check, { allowed, identity, text, language }) {
       // 请求本身成功但服务自报非 up：属于「能连上但不健康」，记警告而不是失败。
       return { ...base, state: 'warn', detail: `${text('服务返回非正常状态', 'The service reported a non-normal status')} · status=${status}`, ms };
     }
-    if (check.kind === 'api') {
-      // Web 自身配置类接口：能拿到合法响应即视为通过；细节由 describe 渲染。
-      const payload = unwrap(response);
-      return { ...base, state: 'pass', detail: check.describe ? check.describe(payload, text) : text('接口响应正常', 'The endpoint responded normally'), ms };
-    }
-    const freshness = response?.meta?.freshness;
-    if (freshness?.present && !freshness.stale) {
-      return { ...base, state: 'pass', detail: `${freshnessLabel(freshness, language)} · ${formatTime(freshness.generated_at, language)}`, ms };
-    }
-    if (!freshness?.present) {
-      return { ...base, state: 'warn', detail: text('接口可访问，但采集器尚未生成该快照', 'The endpoint responds, but the collector has not produced this snapshot yet'), ms };
-    }
-    return { ...base, state: 'warn', detail: `${freshnessLabel(freshness, language)} · ${formatTime(freshness.generated_at, language)}`, ms };
+    // Web 自身配置类接口：能拿到合法响应即视为通过；细节由 describe 渲染。
+    const payload = unwrap(response);
+    return { ...base, state: 'pass', detail: check.describe ? check.describe(payload, text) : text('接口响应正常', 'The endpoint responded normally'), ms };
   } catch (error) {
     const denied = error?.status === 401 || error?.status === 403;
     return {
@@ -129,7 +197,18 @@ export function HealthCheckPage({ identity, capabilities }) {
   const start = useCallback(async () => {
     setRun((current) => ({ ...current, running: true }));
     const startedAt = Date.now();
-    const results = await Promise.all(CHECKS.map((check) => executeCheck(check, { allowed, identity, text, language })));
+    // 快照汇总只请求一次；失败也不影响其他检查项。
+    let checkup = { status: 'skipped', ms: 0 };
+    if (allowed.has('dashboard.read')) {
+      const requestStarted = Date.now();
+      try {
+        const response = await apiRequest('/api/checkup');
+        checkup = { status: 'ok', data: unwrap(response), ms: Date.now() - requestStarted };
+      } catch (error) {
+        checkup = { status: 'error', error, ms: Date.now() - requestStarted };
+      }
+    }
+    const results = await Promise.all(CHECKS.map((check) => executeCheck(check, { allowed, identity, text, language, checkup })));
     const finishedRun = { running: false, results, startedAt, finishedAt: Date.now() };
     setRun(finishedRun);
     return finishedRun;
@@ -182,7 +261,7 @@ export function HealthCheckPage({ identity, capabilities }) {
   return <>
     <PageHeader
       title={text('管理体检', 'Health check')}
-      description={text('只读自检：只调用 GET 接口读取快照与配置状态，不执行任何系统命令，也不会修改任何配置。', 'Read-only self check: it only calls GET endpoints to read snapshots and configuration state. It never runs system commands and never changes any configuration.')}
+      description={text('只读自检：一次后端聚合请求读取快照新鲜度与 Web 配置状态，不执行任何系统命令，也不会修改任何配置。', 'Read-only self check: a single backend aggregate request reports snapshot freshness and Web configuration state. It never runs system commands and never changes any configuration.')}
       actions={<Button type="primary" icon={<Icon name="refresh" />} loading={run.running} onClick={() => start()}>{run.results.length ? text('重新体检', 'Run again') : text('开始体检', 'Run health check')}</Button>}
     />
     <ContentCard title={text('体检汇总', 'Summary')} className="health-check-summary">
