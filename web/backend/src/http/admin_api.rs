@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use crate::auth::guard::{authenticate, parse_session_cookie, Auth};
 use crate::auth::mfa;
 use crate::auth::password;
+use crate::http::audit::{cap, record, record_auth, result, route, target};
 use crate::state::SharedState;
 
 const VALID_ROLES: &[&str] = &["viewer", "operator", "web_admin"];
@@ -31,17 +32,69 @@ async fn mfa_setup(
     let secret = mfa::generate_secret();
     let cipher =
         crate::crypto::encrypt(&state.master_key, &secret).ok_or_else(|| bad("encrypt failed"))?;
-    let conn = state.db.lock().unwrap();
-    let user = crate::store::user::get_by_id(&conn, &auth.user_id).ok_or_else(unauth)?;
-    if user.mfa_enabled {
+    // DB 互斥锁只在真正读写时持有；审计写入前必须先释放（否则审计会与自身争锁）。
+    let existing = {
+        let conn = state.db.lock().unwrap();
+        crate::store::user::get_by_id(&conn, &auth.user_id)
+    };
+    let already_enabled = existing.as_ref().is_some_and(|user| user.mfa_enabled);
+    if existing.is_none() {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::MFA_SETUP,
+            cap::NONE,
+            target::MFA,
+            result::DENIED,
+        );
+        return Err(unauth());
+    }
+    if already_enabled {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::MFA_SETUP,
+            cap::NONE,
+            target::MFA,
+            result::DENIED,
+        );
         return Err(bad(
             "MFA already enabled; disable it with a valid code first",
         ));
     }
-    crate::store::user::set_mfa_secret(&conn, &auth.user_id, &cipher).map_err(|_| internal())?;
-    drop(conn);
+    let stored = {
+        let conn = state.db.lock().unwrap();
+        crate::store::user::set_mfa_secret(&conn, &auth.user_id, &cipher)
+    };
+    if stored.is_err() {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::MFA_SETUP,
+            cap::NONE,
+            target::MFA,
+            result::FAILED,
+        );
+        return Err(internal());
+    }
     let url =
         mfa::otpauth_url(&secret, &auth_user_name(&state, &auth.user_id)).map_err(|e| bad(&e))?;
+    record_auth(
+        &state,
+        &auth,
+        &headers,
+        "POST",
+        route::MFA_SETUP,
+        cap::NONE,
+        target::MFA,
+        result::SUCCESS,
+    );
     Ok(Json(json!({ "ok": true, "data": { "otpauth_url": url } })).into_response())
 }
 
@@ -53,17 +106,83 @@ async fn mfa_verify_enable(
 ) -> Result<Response, ApiErr> {
     let auth = authenticate(&state, &headers)?;
     let code = body.get("code").and_then(Value::as_str).unwrap_or("");
-    let conn = state.db.lock().unwrap();
-    let cipher =
-        crate::store::user::get_mfa_secret(&conn, &auth.user_id).ok_or(bad("MFA not set up"))?;
-    let secret = crate::crypto::decrypt(&state.master_key, &cipher).ok_or(internal())?;
-    let name = auth_user_name_locked(&conn, &auth.user_id);
+    let (secret_state, name) = {
+        let conn = state.db.lock().unwrap();
+        (
+            read_mfa_secret_locked(&state, &conn, &auth.user_id),
+            auth_user_name_locked(&conn, &auth.user_id),
+        )
+    };
+    let secret = match secret_state {
+        MfaSecret::Missing => {
+            record_auth(
+                &state,
+                &auth,
+                &headers,
+                "POST",
+                route::MFA_VERIFY,
+                cap::NONE,
+                target::MFA,
+                result::DENIED,
+            );
+            return Err(bad("MFA not set up"));
+        }
+        MfaSecret::Corrupt => {
+            record_auth(
+                &state,
+                &auth,
+                &headers,
+                "POST",
+                route::MFA_VERIFY,
+                cap::NONE,
+                target::MFA,
+                result::FAILED,
+            );
+            return Err(internal());
+        }
+        MfaSecret::Ready(secret) => secret,
+    };
+    // TOTP code 本身绝不进入审计，只记固定标签。
     if !mfa::verify_code(&secret, &name, code) {
-        drop(conn);
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::MFA_VERIFY,
+            cap::NONE,
+            target::MFA,
+            result::DENIED,
+        );
         return Err(bad("invalid code"));
     }
-    crate::store::user::enable_mfa(&conn, &auth.user_id).map_err(|_| internal())?;
-    drop(conn);
+    let enabled = {
+        let conn = state.db.lock().unwrap();
+        crate::store::user::enable_mfa(&conn, &auth.user_id)
+    };
+    if enabled.is_err() {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::MFA_VERIFY,
+            cap::NONE,
+            target::MFA,
+            result::FAILED,
+        );
+        return Err(internal());
+    }
+    record_auth(
+        &state,
+        &auth,
+        &headers,
+        "POST",
+        route::MFA_VERIFY,
+        cap::NONE,
+        target::MFA,
+        result::SUCCESS,
+    );
     Ok(Json(json!({ "ok": true, "data": { "mfa_enabled": true } })).into_response())
 }
 
@@ -90,17 +209,60 @@ async fn mfa_challenge(
             reason = "rate_limited",
             "mfa challenge throttled"
         );
+        // 挂起会话已确认存在，但只记 user id（不记 session 明文/code）。
+        record(
+            &state,
+            Some(session.user_id.as_str()),
+            Some(id_hash.as_str()),
+            &headers,
+            "POST",
+            route::MFA_CHALLENGE,
+            cap::NONE,
+            target::MFA,
+            result::THROTTLED,
+        );
         return Err(crate::error::ApiError::RateLimited);
     }
-    let conn = state.db.lock().unwrap();
-    let cipher = crate::store::user::get_mfa_secret(&conn, &session.user_id).ok_or_else(unauth)?;
-    let secret = crate::crypto::decrypt(&state.master_key, &cipher).ok_or(internal())?;
-    let name = auth_user_name_locked(&conn, &session.user_id);
-    drop(conn);
+    let secret = {
+        let conn = state.db.lock().unwrap();
+        let secret_state = read_mfa_secret_locked(&state, &conn, &session.user_id);
+        let name = auth_user_name_locked(&conn, &session.user_id);
+        match secret_state {
+            MfaSecret::Missing => None,
+            MfaSecret::Corrupt => return Err(internal()),
+            MfaSecret::Ready(secret) => Some((secret, name)),
+        }
+    };
+    let (secret, name) = match secret {
+        Some(pair) => pair,
+        None => return Err(unauth()),
+    };
     if !mfa::verify_code(&secret, &name, code) {
+        record(
+            &state,
+            Some(session.user_id.as_str()),
+            Some(id_hash.as_str()),
+            &headers,
+            "POST",
+            route::MFA_CHALLENGE,
+            cap::NONE,
+            target::MFA,
+            result::DENIED,
+        );
         return Err(unauth());
     }
     state.sessions.set_mfa_done(&id_hash);
+    record(
+        &state,
+        Some(session.user_id.as_str()),
+        Some(id_hash.as_str()),
+        &headers,
+        "POST",
+        route::MFA_CHALLENGE,
+        cap::NONE,
+        target::MFA,
+        result::SUCCESS,
+    );
     Ok(Json(json!({ "ok": true, "data": { "mfa_required": false } })).into_response())
 }
 
@@ -112,17 +274,83 @@ async fn mfa_disable(
 ) -> Result<Response, ApiErr> {
     let auth = authenticate(&state, &headers)?;
     let code = body.get("code").and_then(Value::as_str).unwrap_or("");
-    let conn = state.db.lock().unwrap();
     // Missing/corrupt secrets must fail closed, never bypass TOTP verification.
-    let cipher = crate::store::user::get_mfa_secret(&conn, &auth.user_id)
-        .ok_or_else(|| bad("MFA not set up"))?;
-    let secret = crate::crypto::decrypt(&state.master_key, &cipher).ok_or_else(internal)?;
-    let name = auth_user_name_locked(&conn, &auth.user_id);
+    let (secret_state, name) = {
+        let conn = state.db.lock().unwrap();
+        (
+            read_mfa_secret_locked(&state, &conn, &auth.user_id),
+            auth_user_name_locked(&conn, &auth.user_id),
+        )
+    };
+    let secret = match secret_state {
+        MfaSecret::Missing => {
+            record_auth(
+                &state,
+                &auth,
+                &headers,
+                "POST",
+                route::MFA_DISABLE,
+                cap::NONE,
+                target::MFA,
+                result::DENIED,
+            );
+            return Err(bad("MFA not set up"));
+        }
+        MfaSecret::Corrupt => {
+            record_auth(
+                &state,
+                &auth,
+                &headers,
+                "POST",
+                route::MFA_DISABLE,
+                cap::NONE,
+                target::MFA,
+                result::FAILED,
+            );
+            return Err(internal());
+        }
+        MfaSecret::Ready(secret) => secret,
+    };
     if !mfa::verify_code(&secret, &name, code) {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::MFA_DISABLE,
+            cap::NONE,
+            target::MFA,
+            result::DENIED,
+        );
         return Err(bad("invalid code"));
     }
-    crate::store::user::disable_mfa(&conn, &auth.user_id).map_err(|_| internal())?;
-    drop(conn);
+    let disabled = {
+        let conn = state.db.lock().unwrap();
+        crate::store::user::disable_mfa(&conn, &auth.user_id)
+    };
+    if disabled.is_err() {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::MFA_DISABLE,
+            cap::NONE,
+            target::MFA,
+            result::FAILED,
+        );
+        return Err(internal());
+    }
+    record_auth(
+        &state,
+        &auth,
+        &headers,
+        "POST",
+        route::MFA_DISABLE,
+        cap::NONE,
+        target::MFA,
+        result::SUCCESS,
+    );
     Ok(Json(json!({ "ok": true, "data": { "mfa_enabled": false } })).into_response())
 }
 
@@ -165,17 +393,67 @@ async fn web_users_create(
         .to_string();
     let pw = body.get("password").and_then(Value::as_str).unwrap_or("");
     if !is_valid_username(&username) || !VALID_ROLES.contains(&role.as_str()) || pw.len() < 8 {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::WEB_USERS_CREATE,
+            cap::WEB_USERS_MANAGE,
+            target::WEB_USER,
+            result::DENIED,
+        );
         return Err(bad("invalid username/role/password"));
     }
     let hash = password::hash_password(pw).map_err(|_| internal())?;
     let id = uuid::Uuid::new_v4().to_string();
-    let conn = state.db.lock().unwrap();
-    if crate::store::user::get_by_username(&conn, &username).is_some() {
+    // 唯一性检查与写入共用一次加锁；审计写入前锁已释放。用户名/密码永不入审计。
+    let (exists, stored) = {
+        let conn = state.db.lock().unwrap();
+        let exists = crate::store::user::get_by_username(&conn, &username).is_some();
+        let stored = if exists {
+            false
+        } else {
+            crate::store::user::insert_user(&conn, &id, &username, &role, &hash).is_ok()
+        };
+        (exists, stored)
+    };
+    if exists {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::WEB_USERS_CREATE,
+            cap::WEB_USERS_MANAGE,
+            target::WEB_USER,
+            result::DENIED,
+        );
         return Err(bad("username exists"));
     }
-    crate::store::user::insert_user(&conn, &id, &username, &role, &hash)
-        .map_err(|_| bad("create failed"))?;
-    drop(conn);
+    if !stored {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::WEB_USERS_CREATE,
+            cap::WEB_USERS_MANAGE,
+            target::WEB_USER,
+            result::FAILED,
+        );
+        return Err(bad("create failed"));
+    }
+    record_auth(
+        &state,
+        &auth,
+        &headers,
+        "POST",
+        route::WEB_USERS_CREATE,
+        cap::WEB_USERS_MANAGE,
+        target::WEB_USER,
+        result::SUCCESS,
+    );
     Ok((
         StatusCode::CREATED,
         Json(json!({ "ok": true, "data": { "id": id, "username": username, "role": role } })),
@@ -192,28 +470,118 @@ async fn web_users_update(
 ) -> Result<Response, ApiErr> {
     let auth = authenticate(&state, &headers)?;
     auth.require("web_users.manage")?;
-    let conn = state.db.lock().unwrap();
     // 未知 id 必须 404：写接口对不存在用户静默 200 会让调用方误以为已生效。
-    if crate::store::user::get_by_id(&conn, &id).is_none() {
-        return Err(crate::error::ApiError::NotFound);
-    }
-    if let Some(role) = body.get("role").and_then(Value::as_str) {
-        if !VALID_ROLES.contains(&role) {
+    // 一次性加锁完成查找与两个可选更新（含原有的部分应用语义），审计写入前释放。
+    let outcome = {
+        let conn = state.db.lock().unwrap();
+        if crate::store::user::get_by_id(&conn, &id).is_none() {
+            UserUpdate::NotFound
+        } else {
+            let mut outcome = UserUpdate::Ok;
+            if let Some(role) = body.get("role").and_then(Value::as_str) {
+                if !VALID_ROLES.contains(&role) {
+                    outcome = UserUpdate::InvalidRole;
+                } else if crate::store::user::update_role(&conn, &id, role).is_err() {
+                    outcome = UserUpdate::Failed;
+                }
+            }
+            if matches!(outcome, UserUpdate::Ok) {
+                if let Some(pw) = body.get("password").and_then(Value::as_str) {
+                    if pw.len() < 8 {
+                        outcome = UserUpdate::ShortPassword;
+                    } else {
+                        match password::hash_password(pw) {
+                            Err(_) => outcome = UserUpdate::Failed,
+                            Ok(hash) => {
+                                if crate::store::user::update_password(&conn, &id, &hash).is_err()
+                                {
+                                    outcome = UserUpdate::Failed;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            outcome
+        }
+    };
+    match outcome {
+        UserUpdate::NotFound => {
+            record_auth(
+                &state,
+                &auth,
+                &headers,
+                "PATCH",
+                route::WEB_USERS_UPDATE,
+                cap::WEB_USERS_MANAGE,
+                target::WEB_USER,
+                result::DENIED,
+            );
+            return Err(crate::error::ApiError::NotFound);
+        }
+        UserUpdate::InvalidRole => {
+            record_auth(
+                &state,
+                &auth,
+                &headers,
+                "PATCH",
+                route::WEB_USERS_UPDATE,
+                cap::WEB_USERS_MANAGE,
+                target::WEB_USER,
+                result::DENIED,
+            );
             return Err(bad("invalid role"));
         }
-        crate::store::user::update_role(&conn, &id, role).map_err(|_| internal())?;
-    }
-    if let Some(pw) = body.get("password").and_then(Value::as_str) {
-        if pw.len() < 8 {
+        UserUpdate::ShortPassword => {
+            record_auth(
+                &state,
+                &auth,
+                &headers,
+                "PATCH",
+                route::WEB_USERS_UPDATE,
+                cap::WEB_USERS_MANAGE,
+                target::WEB_USER,
+                result::DENIED,
+            );
             return Err(bad("password too short"));
         }
-        let hash = password::hash_password(pw).map_err(|_| internal())?;
-        crate::store::user::update_password(&conn, &id, &hash).map_err(|_| internal())?;
+        UserUpdate::Failed => {
+            record_auth(
+                &state,
+                &auth,
+                &headers,
+                "PATCH",
+                route::WEB_USERS_UPDATE,
+                cap::WEB_USERS_MANAGE,
+                target::WEB_USER,
+                result::FAILED,
+            );
+            return Err(internal());
+        }
+        UserUpdate::Ok => {}
     }
-    drop(conn);
     // 角色/密码变化后撤销该用户全部会话，强制重新登录。
     state.sessions.revoke_user(&id);
+    record_auth(
+        &state,
+        &auth,
+        &headers,
+        "PATCH",
+        route::WEB_USERS_UPDATE,
+        cap::WEB_USERS_MANAGE,
+        target::WEB_USER,
+        result::SUCCESS,
+    );
     Ok(Json(json!({ "ok": true })).into_response())
+}
+
+/// PATCH /api/web-users/:id 的内部分类；顺序与既有 404/400 响应保持一致。
+enum UserUpdate {
+    Ok,
+    NotFound,
+    InvalidRole,
+    ShortPassword,
+    Failed,
 }
 
 /// DELETE /api/web-users/:id —— 只删 Web 身份库记录，绝不触碰 Linux 账户。
@@ -225,12 +593,46 @@ async fn web_users_delete(
     let auth = authenticate(&state, &headers)?;
     auth.require("web_users.manage")?;
     if id == auth.user_id {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "DELETE",
+            route::WEB_USERS_DELETE,
+            cap::WEB_USERS_MANAGE,
+            target::WEB_USER,
+            result::DENIED,
+        );
         return Err(bad("cannot delete yourself"));
     }
-    let conn = state.db.lock().unwrap();
-    crate::store::user::delete_user(&conn, &id).map_err(|_| internal())?;
-    drop(conn);
+    let deleted = {
+        let conn = state.db.lock().unwrap();
+        crate::store::user::delete_user(&conn, &id).is_ok()
+    };
+    if !deleted {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "DELETE",
+            route::WEB_USERS_DELETE,
+            cap::WEB_USERS_MANAGE,
+            target::WEB_USER,
+            result::FAILED,
+        );
+        return Err(internal());
+    }
     state.sessions.revoke_user(&id);
+    record_auth(
+        &state,
+        &auth,
+        &headers,
+        "DELETE",
+        route::WEB_USERS_DELETE,
+        cap::WEB_USERS_MANAGE,
+        target::WEB_USER,
+        result::SUCCESS,
+    );
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -253,6 +655,28 @@ fn auth_user_name_locked(conn: &rusqlite::Connection, id: &str) -> String {
         |r| r.get::<_, String>(0),
     )
     .unwrap_or_default()
+}
+
+/// TOTP secret 的三态：未设置（400）/ 解密失败（500）/ 可用。
+enum MfaSecret {
+    Missing,
+    Corrupt,
+    Ready(Vec<u8>),
+}
+
+/// 在已持有的 DB 锁内读取解密后的 TOTP secret。
+fn read_mfa_secret_locked(
+    state: &SharedState,
+    conn: &rusqlite::Connection,
+    user_id: &str,
+) -> MfaSecret {
+    match crate::store::user::get_mfa_secret(conn, user_id) {
+        None => MfaSecret::Missing,
+        Some(cipher) => match crate::crypto::decrypt(&state.master_key, &cipher) {
+            Some(secret) => MfaSecret::Ready(secret),
+            None => MfaSecret::Corrupt,
+        },
+    }
 }
 
 // 错误构造助手。

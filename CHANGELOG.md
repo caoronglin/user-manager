@@ -7,6 +7,8 @@
 - Add a read-only **Health check** page to the Web console: it probes service health, the current session, snapshot freshness for every permitted read capability, and the Web configuration endpoints, then reports pass / warning / failed / skipped results with an overall score. No new endpoint, no privileged action and no write path is involved.
 - Add client-side search, pagination, sorting and date-range filtering to the users, resources, reports, SMB, notifications and audit lists; notification lists can now filter by event type.
 - Expose `version` and `uptime_seconds` on the public `/api/health` response (no host, path, account or configuration details are included).
+- Add **Web users** and **Sessions** pages to the console, giving `web_users.manage` / `sessions.manage` holders a UI for the existing `/api/web-users` and `/api/sessions` endpoints: create users with role and password policy, change role, reset a password, delete a user (never the signed-in one), and revoke other active sessions while leaving the current session alone.
+- Persist Web security audit rows in `web_audit` for login success/failure/throttling, logout, MFA setup/verify/challenge/disable, API token creation/revocation and Web user management. Only fixed route/capability/target/result labels, the Web user id, the session hash and the client-IP placeholder are stored — never passwords, TOTP codes, cookies, CSRF tokens or token plaintext.
 
 ### Fixed
 
@@ -17,8 +19,9 @@
 
 ### Validation
 
-- Backend: `cargo test --locked` passes (28 unit + 47 integration tests); `cargo clippy --locked --all-targets -- -D warnings` is clean. `cargo fmt --check` is inconclusive in this checkout because the installed rustfmt (1.99.1) reformats files that older releases left unchanged; only intentionally edited files were kept formatted.
-- Frontend: `node --experimental-vm-modules --test tests/*.test.js` passes 16/16 and `npm run build` succeeds.
+- Backend: `cargo test --locked` passes (28 unit + 53 integration tests, 81 total, including the new `web_audit` suite); `cargo clippy --locked --all-targets -- -D warnings` is clean. `cargo fmt --check` is inconclusive in this checkout because the installed rustfmt (1.99.1) reformats files that older releases left unchanged; only intentionally edited files were kept formatted.
+- Frontend: `node --experimental-vm-modules --test tests/*.test.js` passes 24/24 (access 9, health 7, identity-admin 8) and `npm run build` succeeds.
+- Shell P1 regression: `bash tests/run_regression.sh --level p1` passes 43/43 suites.
 - These checks ran locally with a self-installed Rust toolchain; no target-host deployment, live WeCom delivery or full WCAG audit was performed.
 
 ## 0.3.0 (unreleased — 已推送 main，未打 tag)

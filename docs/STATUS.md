@@ -573,3 +573,42 @@ REPORT_DIR="$DATA_DIR/report"
 1. `cargo fmt --check` 在本 checkout 不可作为判据——rustfmt 1.99.1 会重排 HEAD 中 48 个既有 `.rs` 文件，属工具链版本漂移；本轮只保证被修改文件按新格式输出。
 2. `crypto::tests::private_files_allow_sticky_shared_temp_parent` 要求 `/tmp` 为 sticky 且 world-writable；本容器 `/tmp` 为 `0755` 时会失败。用 `TMPDIR=<chmod 1777 dir>` 运行即通过（上述 75 项即在此方式下取得）。
 3. 未做目标机部署、真实 WeCom webhook 投递、完整 WCAG/读屏器审计；CI 的新一轮运行结果尚未取得。
+
+---
+
+## 9. 2026-10-18 第二轮增量（身份管理页 + Web 审计）
+
+> 与 §8 同一天、同一工作树基线之上的追加交付。仍未推送、未打 tag、未做目标机部署。
+
+### 9.1 前端
+
+| 项 | 内容 |
+| --- | --- |
+| Web 用户管理页（`#/web-users`） | `web_users.manage` 可见。列表（用户名/角色/双重验证）；新建用户（用户名 1–64 字节小写字母数字 `_ - .`、密码 ≥8 字节、role ∈ viewer/operator/web_admin）；改角色；重置密码；删除（当前登录用户禁用并提示，后端同样拒绝）。改角色/改密码后提示「该用户会话已失效」 |
+| 会话管理页（`#/sessions`） | `sessions.manage` 可见。列出活动会话（id 前缀、用户 id、角色、创建/过期时间、MFA 状态、当前/已过期/正常），默认按创建时间新→旧；可撤销他人会话，当前会话只显示 Tag 不提供撤销；撤销失败保持确认框可重试 |
+| 导航与测试 | 两个页面挂在「系统与设置」分组，沿用 #8 的受控展开；新增 `tests/identity-admin.test.js` 8 例，前端组件测试合计 24/24 |
+
+### 9.2 后端：`web_audit` 写入补齐
+
+新增 `store/web_audit.rs`（参数化写入）与 `http/audit.rs`（固定标签常量 + 统一入口 `record` / `record_auth`，写入失败只 warn、不影响主流程）。接入：
+
+- `POST /api/auth/login`：成功（带 web_user_id + 新 session hash）/ 密码错误或用户不存在（denied，不写用户名，避免账号枚举）/ 限流（throttled）；
+- `POST /api/auth/logout`：success（带撤销前会话的 hash 与 user id）；
+- MFA `setup` / `verify` / `challenge` / `disable`：success / denied / failed / throttled；
+- `POST /api/api-tokens`、`DELETE /api/api-tokens/:id`：tokens.manage，success / denied / failed；
+- `POST|PATCH|DELETE /api/web-users*`：web_users.manage，success / denied / failed（含 404、角色非法、密码过短）。
+
+字段只包含 `request_id`、`ts`、`web_user_id`、`session_hash`、`source_ip` 占位、`method`、`route_name`、`capability`、`target`、`result`；`route_name`/`capability`/`target`/`result` 全部为常量标签，**不含任何请求值**。新增 `tests/web_audit.rs` 6 例，含「审计整行不得出现密码/TOTP code/Token 明文」的红线断言。
+
+### 9.3 实测
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| 后端测试 | `cargo test --locked`（`TMPDIR=.tmp-1777`） | **81 项全绿**（28 单元 + 53 集成，含 `web_audit` 6 例） |
+| 后端 Clippy | `cargo clippy --locked --all-targets -- -D warnings` | 零警告 |
+| 前端组件测试 | `node --experimental-vm-modules --test tests/*.test.js` | **24/24**（access 9 + health 7 + identity-admin 8） |
+| 前端生产构建 | `npm run build` | 成功 |
+| Shell P1 回归 | `bash tests/run_regression.sh --level p1` | **43/43 套件通过** |
+| 安全门禁 | `scripts/check_web_security.sh` / `tests/test_web_security_gate.sh` / 敏感文件扫描 | 全部通过 |
+
+环境限定沿用 §8.3（rustfmt 版本漂移、`TMPDIR` 需 sticky 目录），未新增。

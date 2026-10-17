@@ -9,6 +9,7 @@ pub mod snapshot;
 pub mod snapshot_observer;
 pub mod token;
 pub mod user;
+pub mod web_audit;
 pub mod web_event_delivery;
 pub mod wecom;
 

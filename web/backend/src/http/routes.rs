@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 
 use crate::auth::password;
 use crate::auth::session::{self, Session, SessionStore};
+use crate::http::audit::{cap, record, result, route, target};
 use crate::state::{AppState, SharedState};
 
 /// 进程起始时刻（首次健康检查时惰性初始化）。
@@ -109,6 +110,18 @@ async fn login(
             wait,
             "login throttled"
         );
+        // 审计只写固定标签：不含用户名（用户是否存在不得从审计推断）。
+        record(
+            &state,
+            None,
+            None,
+            &headers,
+            "POST",
+            route::LOGIN,
+            cap::NONE,
+            target::LOGIN,
+            result::THROTTLED,
+        );
         return Err(crate::error::ApiError::RateLimited);
     }
 
@@ -163,6 +176,18 @@ async fn login(
                 record_login_failed_notification(&state);
             }
             // 统一返回未认证，避免用户枚举差异；查询/校验错误也不生成失败通知。
+            // 审计同样不写用户名：失败时 user_id 留空，避免通过审计做账号枚举。
+            record(
+                &state,
+                None,
+                None,
+                &headers,
+                "POST",
+                route::LOGIN,
+                cap::NONE,
+                target::LOGIN,
+                result::DENIED,
+            );
             return Err(crate::error::ApiError::Unauthorized);
         }
     };
@@ -203,6 +228,18 @@ async fn login(
     if let Ok(v) = HeaderValue::from_str(&csrf_cookie) {
         resp.headers_mut().append(header::SET_COOKIE, v);
     }
+    // 登录成功审计：只记用户 id 与 session id 的 hash，不记 cookie / CSRF 明文。
+    record(
+        &state,
+        Some(user.id.as_str()),
+        Some(id_hash.as_str()),
+        &headers,
+        "POST",
+        route::LOGIN,
+        cap::NONE,
+        target::LOGIN,
+        result::SUCCESS,
+    );
     Ok(resp)
 }
 
@@ -233,7 +270,21 @@ async fn logout(
     headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, crate::error::ApiError> {
     if let Some(id) = session_id_from_cookie(&headers) {
-        state.sessions.revoke(&crate::auth::csrf::sha256_hex(&id));
+        let id_hash = crate::auth::csrf::sha256_hex(&id);
+        // 注销前的会话身份（只有 hash 与 user id，不是 cookie 明文）。
+        let user_id = state.sessions.get(&id_hash).map(|session| session.user_id);
+        state.sessions.revoke(&id_hash);
+        record(
+            &state,
+            user_id.as_deref(),
+            Some(id_hash.as_str()),
+            &headers,
+            "POST",
+            route::LOGOUT,
+            cap::NONE,
+            target::LOGIN,
+            result::SUCCESS,
+        );
     }
     let mut resp = StatusCode::NO_CONTENT.into_response();
     if let Ok(v) = HeaderValue::from_str(&session::clear_cookie()) {

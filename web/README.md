@@ -9,7 +9,7 @@
 > **2026-09-24 工作树验证：** Rust fmt、Clippy 通过，后端 65 个测试通过；前端离线依赖安装、生产构建通过，npm 报告 0 个依赖漏洞。Ops 快照 7/7、安全加固 25/25、事件 spool 11/11、systemd 边界 9/9 通过。完整 Shell 回归为 41 个套件通过、0 个失败、1 个可选性能套件跳过。
 > 生产构建仍提示 Ant Design `use client` 和约 1.12 MB 主 JS bundle。系统 Chrome/Playwright 已走通临时账号密码登录→TOTP→Dashboard，并验证主要数据页、键盘菜单/筛选、移动抽屉与窄屏表格导航；完整 WCAG/读屏器审计和目标机部署仍待验收。Web 原生 inbox 事件现由独立非特权 worker 按固定模板投递 WeCom；真实 webhook 与多实例共享 SQLite 未验证。版本与阶段状态见根目录 [`plan.md`](../plan.md) 与 [`docs/M1_REPOSITORY_AUDIT.md`](../docs/M1_REPOSITORY_AUDIT.md)。
 >
-> **2026-10-18 本地复验：** 自备 Rust 1.99.1 工具链后 `cargo test --locked` 通过（28 单元 + 47 集成，共 75 项），`cargo clippy --locked --all-targets -- -D warnings` 零警告；前端 `node --experimental-vm-modules --test tests/*.test.js` 16/16 通过，`npm run build` 成功。`cargo fmt --check` 在本 checkout 不可作为判据：rustfmt 1.99.1 会重排大量既有文件（48 个 .rs 在 HEAD 即不满足其格式），与本次改动无关。仍未做目标机部署、真实 webhook 与完整 WCAG 审计。**注意：** `crypto::tests::private_files_allow_sticky_shared_temp_parent` 在 `/tmp` 为 0755 的容器内会失败（测试要求 sticky 且 world-writable 的共享临时目录）；设置 `TMPDIR` 指向 `chmod 1777` 的目录即可通过，属环境差异而非回归。
+> **2026-10-18 本地复验：** 自备 Rust 1.99.1 工具链后 `cargo test --locked` 通过（28 单元 + 53 集成，共 81 项，含新增 `web_audit` 套件），`cargo clippy --locked --all-targets -- -D warnings` 零警告；前端 `node --experimental-vm-modules --test tests/*.test.js` 24/24 通过，`npm run build` 成功；Shell P1 回归 43/43 套件通过。`cargo fmt --check` 在本 checkout 不可作为判据：rustfmt 1.99.1 会重排大量既有文件（48 个 .rs 在 HEAD 即不满足其格式），与本次改动无关。仍未做目标机部署、真实 webhook 与完整 WCAG 审计。**注意：** `crypto::tests::private_files_allow_sticky_shared_temp_parent` 在 `/tmp` 为 0755 的容器内会失败（测试要求 sticky 且 world-writable 的共享临时目录）；设置 `TMPDIR` 指向 `chmod 1777` 的目录即可通过，属环境差异而非回归。
 
 ## 安全边界（最高优先级）
 
@@ -68,10 +68,12 @@ web/frontend/        React/Vite/Ant Design 前端
 - [x] P4f Web inbox 事件：密码校验失败按五分钟全局桶合并，Token 首次成功撤销与经校验 manifest 的 fresh/stale 转换写固定脱敏通知；未知/缺失状态不误报
 - [x] P4g 原生事件投递：`security.login_failed`、`security.token_revoked`、`snapshot.freshness_changed` 使用独立 outbox/worker、固定消息模板和有界重试；不外发个人信息或通知详情
 - [x] P4h 认证与只读端点修复：`/api/health` 暴露 `version` / `uptime_seconds`；MFA challenge 与登录共用 IP+用户指数退避限流（防 6 位 TOTP 暴力猜测）；`/api/hosts/:id` 从快照信封 `source` 判定本机 id，未知主机的 GPU 返回 404；`PATCH /api/web-users/:id` 对未知 id 返回 404 而非静默 200
+- [x] P4i Web 自身审计（`web_audit`）：登录成功/失败/限流、注销、MFA setup/verify/challenge/disable、API Token 创建/撤销、Web 用户增删改均写固定标签审计行；只存 web_user_id、session hash、client-ip 占位，绝不存密码/TOTP/Cookie/CSRF/Token 明文
 - [ ] P4 后续验收：在目标机验证服务和真实 webhook；当前 worker 假定每个 SQLite 数据库只有一个 `umweb` 实例
 - [x] P5 前端页面：登录/MFA、Dashboard、用户/配额/资源、SMB、主机/GPU、系统状态、日志、审计/报表、WeCom 设置/投递历史、通知中心、API Token、MFA 自助管理；能力控制、快照新鲜度提示、主题和中英文切换
 - [x] P5 列表体验：用户/资源/报告/SMB 列表支持客户端搜索与分页；报告按修改时间排序；审计支持 from/to 日期范围；通知支持按事件类型筛选；直接以 hash 打开子页面时分组菜单自动展开
 - [x] P5 管理体检页：只读 GET 自检（服务连通性、当前会话、各 capability 对应的快照新鲜度、MFA 状态、Web 配置类接口），输出 通过/警告/失败/跳过 与总体评分；不新增任何写路径
+- [x] P5 身份管理页：Web 用户管理（新建/改角色/重置密码/删除，禁止删除当前登录用户）与会话管理（列出活动会话、撤销他人会话、当前会话不可撤销）；对应 `web_users.manage` / `sessions.manage`
 - [ ] P5 验收：真实密码+TOTP 登录、主要数据页权限/交互、键盘菜单/筛选、窄屏表格导航已验证；完整 WCAG/读屏器审计仍待完成。技术栈为已定案的主动降级（见文首），不计入未完成项
 - [x] P6 Ubuntu Ops 快照：系统与 CPU/内存/PSI、文件系统/inode、systemd、APT/reboot、AppArmor；单节不可用时降级，新增回归 7/7 通过
 - [ ] P7 `v0.2.0` 是当前已发布版本；`v0.3.0` 候选版已准备，版本提交 CI 通过后发布；目标机与真实 webhook 验收仍待完成

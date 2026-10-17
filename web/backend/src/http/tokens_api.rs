@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use crate::auth::guard::authenticate;
 use crate::auth::rbac;
 use crate::error::ApiError;
+use crate::http::audit::{cap, record_auth, result, route, target};
 use crate::state::SharedState;
 
 fn bad(m: &str) -> ApiError {
@@ -72,14 +73,8 @@ async fn tokens_list(
     Ok(Json(json!({ "ok": true, "data": { "tokens": arr } })).into_response())
 }
 
-async fn tokens_create(
-    State(state): State<SharedState>,
-    headers: HeaderMap,
-    Json(body): Json<Value>,
-) -> Result<Response, ApiError> {
-    let auth = authenticate(&state, &headers)?;
-    auth.require("tokens.manage")?;
-
+/// 校验创建请求体；错误消息与既有 400 响应逐字一致（审计在调用方统一记 denied）。
+fn parse_create_body(body: &Value) -> Result<(String, i64, Vec<String>), ApiError> {
     let name = body
         .get("name")
         .and_then(Value::as_str)
@@ -91,7 +86,9 @@ async fn tokens_create(
     }
     let expire_days = match body.get("expire_days") {
         None => 90,
-        Some(value) => value.as_i64().ok_or_else(|| bad("expire_days must be an integer"))?,
+        Some(value) => value
+            .as_i64()
+            .ok_or_else(|| bad("expire_days must be an integer"))?,
     };
     if !(1..=3650).contains(&expire_days) {
         return Err(bad("expire_days out of range"));
@@ -118,18 +115,67 @@ async fn tokens_create(
             return Err(bad("API tokens may only carry read capabilities"));
         }
     }
+    Ok((name, expire_days, caps))
+}
+
+async fn tokens_create(
+    State(state): State<SharedState>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Result<Response, ApiError> {
+    let auth = authenticate(&state, &headers)?;
+    auth.require("tokens.manage")?;
+
+    let (name, expire_days, caps) = match parse_create_body(&body) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            record_auth(
+                &state,
+                &auth,
+                &headers,
+                "POST",
+                route::TOKENS_CREATE,
+                cap::TOKENS_MANAGE,
+                target::API_TOKEN,
+                result::DENIED,
+            );
+            return Err(error);
+        }
+    };
 
     let (plain, hash) = generate_token();
     let caps_json = serde_json::to_string(&caps).unwrap_or_else(|_| "[]".to_string());
     let id = uuid::Uuid::new_v4().to_string();
     let expires_at = now_unix() + expire_days * 86400;
 
-    let conn = state.db.lock().unwrap();
-    crate::store::token::insert_token(&conn, &id, &name, &hash, &caps_json, expires_at)
-        .map_err(|_| internal())?;
-    drop(conn);
-
-    // 明文 token 仅在这一次响应返回；DB 不存明文。
+    let stored = {
+        let conn = state.db.lock().unwrap();
+        crate::store::token::insert_token(&conn, &id, &name, &hash, &caps_json, expires_at).is_ok()
+    };
+    if !stored {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "POST",
+            route::TOKENS_CREATE,
+            cap::TOKENS_MANAGE,
+            target::API_TOKEN,
+            result::FAILED,
+        );
+        return Err(internal());
+    }
+    // 明文 token 只在这一次响应返回；DB 与审计都不存明文（只记固定标签）。
+    record_auth(
+        &state,
+        &auth,
+        &headers,
+        "POST",
+        route::TOKENS_CREATE,
+        cap::TOKENS_MANAGE,
+        target::API_TOKEN,
+        result::SUCCESS,
+    );
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -150,8 +196,34 @@ async fn tokens_revoke(
 ) -> Result<Response, ApiError> {
     let auth = authenticate(&state, &headers)?;
     auth.require("tokens.manage")?;
-    let mut conn = state.db.lock().unwrap();
-    crate::store::token::revoke_token(&mut conn, &id).map_err(|_| internal())?;
+    // 撤销自带事务（含通知），锁在此作用域内释放后审计再取锁。
+    let revoked = {
+        let mut conn = state.db.lock().unwrap();
+        crate::store::token::revoke_token(&mut conn, &id).is_ok()
+    };
+    if !revoked {
+        record_auth(
+            &state,
+            &auth,
+            &headers,
+            "DELETE",
+            route::TOKENS_REVOKE,
+            cap::TOKENS_MANAGE,
+            target::API_TOKEN,
+            result::FAILED,
+        );
+        return Err(internal());
+    }
+    record_auth(
+        &state,
+        &auth,
+        &headers,
+        "DELETE",
+        route::TOKENS_REVOKE,
+        cap::TOKENS_MANAGE,
+        target::API_TOKEN,
+        result::SUCCESS,
+    );
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
