@@ -612,3 +612,42 @@ REPORT_DIR="$DATA_DIR/report"
 | 安全门禁 | `scripts/check_web_security.sh` / `tests/test_web_security_gate.sh` / 敏感文件扫描 | 全部通过 |
 
 环境限定沿用 §8.3（rustfmt 版本漂移、`TMPDIR` 需 sticky 目录），未新增。
+
+---
+
+## 10. 2026-10-18 第三轮增量（安全审计读取闭环 + CI 门禁复核）
+
+> 与 §8/§9 同一天、同一基线之上的追加交付。仍未推送、未打 tag、未做目标机部署。
+
+### 10.1 后端：`GET /api/web-audit`（只读审计查询）
+
+- 新增 `http/web_audit_api.rs` + `store/web_audit.rs::list`：单条参数化 SQL（`id DESC`、`LIMIT limit+1`），无写路径。
+- capability `settings.manage`（默认拒绝；Bearer Token 不含该能力，实际仅会话可用）。
+- 参数：`limit`（1–200，默认 50）、`cursor_id`（id 游标）、`result`（success/denied/failed/throttled）、`route_name`（≤128 字节精确匹配）；非法值一律 400，空串视同未提供。
+- 输出最小化：`session_hash` **服务端截断为前 12 位**，不返回完整 64 位哈希；行字段固定为 11 列。
+- 新增 `tests/web_audit_api.rs` 5 例：401/403、分页与 next_cursor、result/route_name 过滤、参数校验、脱敏红线。
+
+### 10.2 前端：安全审计页（`#/web-audit`）
+
+- `settings.manage` 可见。结果/路由/每页条数筛选，游标分页（上一页/下一页），结果用 Tag（success/denied/failed/throttled），会话列只显示后端返回的 12 位前缀。
+- 新增 `tests/web-audit.test.js` 5 例；前端组件测试合计 **29/29**。
+
+### 10.3 CI 门禁复核（本机模拟 7 个 job 中的可执行项）
+
+| CI job / 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| shellcheck | `shellcheck --severity=error`（按既有排除表，git ls-files） | 137 个脚本，0 失败 |
+| test（Shell 回归） | `bash tests/run_regression.sh --level all` | **44 通过 / 0 失败 / 1 可选性能套件跳过** |
+| rust-backend | `cargo test --locked` / `cargo clippy ... -D warnings` | 86 项全绿 / 零警告（`cargo fmt --check` 见 §8.3 工具链漂移说明） |
+| web-frontend | `npm test` / `npm run build` / `npm audit --audit-level=high` | 29/29 / 构建成功 / **0 漏洞** |
+| security（敏感文件） | `scripts/check_sensitive_files.sh .` | 无敏感跟踪文件 |
+| security（Web 源码门禁） | `scripts/check_web_security.sh web/backend/src` | OK |
+| security（入口可执行位） | 读 Git 索引 mode | 23 个入口，0 缺失 |
+| validate-docs | 必需文档存在 + README 章节检查 | 通过 |
+| format（shfmt） | 本机无 `shfmt`（无 Go 工具链） | 未复验，需 CI |
+
+### 10.4 依赖与测试稳定性修复
+
+- `npm audit --audit-level=high` 此前会因传递依赖 `source-map-js < 1.2.2`（GHSA-68fv-2mgg-jv7q，经 postcss/vite 引入）报 3 个 high 而让 CI 前端 job 变红。已在 `package.json` 增加 `overrides: { "source-map-js": "1.2.2" }` 并更新 lockfile；复验审计 0 漏洞、构建与测试不受影响。该依赖仅用于构建期 sourcemap，不进运行时产物。
+- 前端测试脚本改为 `--test-concurrency=1`：并行跑 4 个 `transformWithOxc` 测试文件时，本容器会偶发线程创建失败（仓库 STATUS §4.1 已记录同类 EAGAIN 现象）；串行后稳定 29/29。CI 资源更充足，串行代价可忽略。
+- 注意本机 `npm` 默认 registry 为 npmmirror，其 audit endpoint 未实现；本次审计与依赖安装使用 `--registry=https://registry.npmjs.org`。

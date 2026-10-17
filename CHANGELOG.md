@@ -9,6 +9,8 @@
 - Expose `version` and `uptime_seconds` on the public `/api/health` response (no host, path, account or configuration details are included).
 - Add **Web users** and **Sessions** pages to the console, giving `web_users.manage` / `sessions.manage` holders a UI for the existing `/api/web-users` and `/api/sessions` endpoints: create users with role and password policy, change role, reset a password, delete a user (never the signed-in one), and revoke other active sessions while leaving the current session alone.
 - Persist Web security audit rows in `web_audit` for login success/failure/throttling, logout, MFA setup/verify/challenge/disable, API token creation/revocation and Web user management. Only fixed route/capability/target/result labels, the Web user id, the session hash and the client-IP placeholder are stored — never passwords, TOTP codes, cookies, CSRF tokens or token plaintext.
+- Add read-only `GET /api/web-audit` (`settings.manage`) with newest-first cursor pagination and `result` / `route_name` filters. `session_hash` is truncated to its first 12 characters before leaving the server.
+- Add a **Security audit** console page (`#/web-audit`) that renders the same fixed, redacted audit events with result tags and cursor paging.
 
 ### Fixed
 
@@ -16,12 +18,14 @@
 - Rate-limit `POST /api/auth/mfa/challenge` with the same IP + user exponential backoff as login, so a pending session cannot be used to brute-force a 6-digit TOTP code.
 - Return 404 when `PATCH /api/web-users/:id` targets an unknown web user instead of silently returning 200.
 - Expand the "system and settings" submenu whenever a nested page (health, MFA, API tokens, WeCom settings) is opened directly by hash, and remove two dead variables in the dashboard and users pages.
+- Pin the transitive `source-map-js` dependency to 1.2.2 via an npm `override`, clearing the three high-severity `npm audit` findings that would fail the CI frontend job.
+- Run the frontend component tests with `--test-concurrency=1`; the parallel runner intermittently hits thread-spawn limits in constrained containers, which the repository already documents as an environment-level flake.
 
 ### Validation
 
-- Backend: `cargo test --locked` passes (28 unit + 53 integration tests, 81 total, including the new `web_audit` suite); `cargo clippy --locked --all-targets -- -D warnings` is clean. `cargo fmt --check` is inconclusive in this checkout because the installed rustfmt (1.99.1) reformats files that older releases left unchanged; only intentionally edited files were kept formatted.
-- Frontend: `node --experimental-vm-modules --test tests/*.test.js` passes 24/24 (access 9, health 7, identity-admin 8) and `npm run build` succeeds.
-- Shell P1 regression: `bash tests/run_regression.sh --level p1` passes 43/43 suites.
+- Backend: `cargo test --locked` passes (28 unit + 58 integration tests, 86 total, including the new `web_audit` and `web_audit_api` suites); `cargo clippy --locked --all-targets -- -D warnings` is clean. `cargo fmt --check` is inconclusive in this checkout because the installed rustfmt (1.99.1) reformats files that older releases left unchanged; only intentionally edited files were kept formatted.
+- Frontend: `npm test` passes 29/29 (access 9, health 7, identity-admin 8, web-audit 5), `npm run build` succeeds, and `npm audit --audit-level=high` reports 0 vulnerabilities.
+- Shell: full regression (`--level all`) passes 44 suites with 0 failures and 1 optional performance suite skipped; `shellcheck --severity=error` scans 137 tracked scripts with 0 findings.
 - These checks ran locally with a self-installed Rust toolchain; no target-host deployment, live WeCom delivery or full WCAG audit was performed.
 
 ## 0.3.0 (unreleased — 已推送 main，未打 tag)
