@@ -11,6 +11,7 @@
 - Persist Web security audit rows in `web_audit` for login success/failure/throttling, logout, MFA setup/verify/challenge/disable, API token creation/revocation and Web user management. Only fixed route/capability/target/result labels, the Web user id, the session hash and the client-IP placeholder are stored — never passwords, TOTP codes, cookies, CSRF tokens or token plaintext.
 - Add read-only `GET /api/web-audit` (`settings.manage`) with newest-first cursor pagination and `result` / `route_name` filters. `session_hash` is truncated to its first 12 characters before leaving the server.
 - Add a **Security audit** console page (`#/web-audit`) that renders the same fixed, redacted audit events with result tags and cursor paging.
+- Add read-only `GET /api/checkup` (`dashboard.read`): one aggregate request returns the version, uptime, per-capability snapshot freshness (filtered by the caller's RBAC) and the validated manifest overall status. The **Health check** page now derives all snapshot rows from this single response instead of probing every read endpoint.
 
 ### Fixed
 
@@ -23,9 +24,9 @@
 
 ### Validation
 
-- Backend: `cargo test --locked` passes (28 unit + 58 integration tests, 86 total, including the new `web_audit` and `web_audit_api` suites); `cargo clippy --locked --all-targets -- -D warnings` is clean. `cargo fmt --check` is inconclusive in this checkout because the installed rustfmt (1.99.1) reformats files that older releases left unchanged; only intentionally edited files were kept formatted.
+- Backend: `cargo test --locked` passes (28 unit + 61 integration tests, 89 total, including the new `web_audit`, `web_audit_api` and `checkup_api` suites); `cargo clippy --locked --all-targets -- -D warnings` is clean. `cargo fmt --check` is inconclusive in this checkout because the installed rustfmt (1.99.1) reformats files that older releases left unchanged; only intentionally edited files were kept formatted.
 - Frontend: `npm test` passes 29/29 (access 9, health 7, identity-admin 8, web-audit 5), `npm run build` succeeds, and `npm audit --audit-level=high` reports 0 vulnerabilities.
-- Shell: full regression (`--level all`) passes 44 suites with 0 failures and 1 optional performance suite skipped; `shellcheck --severity=error` scans 137 tracked scripts with 0 findings.
+- Shell: full regression (`--level all`) passes 44 suites with 0 failures and 1 optional performance suite skipped; `shellcheck --severity=error` and `shfmt -d` (v3.12.0) both scan 137 tracked scripts with 0 findings.
 - These checks ran locally with a self-installed Rust toolchain; no target-host deployment, live WeCom delivery or full WCAG audit was performed.
 
 ## 0.3.0 (unreleased — 已推送 main，未打 tag)

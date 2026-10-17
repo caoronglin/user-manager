@@ -651,3 +651,45 @@ REPORT_DIR="$DATA_DIR/report"
 - `npm audit --audit-level=high` 此前会因传递依赖 `source-map-js < 1.2.2`（GHSA-68fv-2mgg-jv7q，经 postcss/vite 引入）报 3 个 high 而让 CI 前端 job 变红。已在 `package.json` 增加 `overrides: { "source-map-js": "1.2.2" }` 并更新 lockfile；复验审计 0 漏洞、构建与测试不受影响。该依赖仅用于构建期 sourcemap，不进运行时产物。
 - 前端测试脚本改为 `--test-concurrency=1`：并行跑 4 个 `transformWithOxc` 测试文件时，本容器会偶发线程创建失败（仓库 STATUS §4.1 已记录同类 EAGAIN 现象）；串行后稳定 29/29。CI 资源更充足，串行代价可忽略。
 - 注意本机 `npm` 默认 registry 为 npmmirror，其 audit endpoint 未实现；本次审计与依赖安装使用 `--registry=https://registry.npmjs.org`。
+
+---
+
+## 11. 2026-10-18 第四轮增量（管理体检后端聚合 + CI 格式门禁复核）
+
+> 与 §8–§10 同一天、同一基线之上的追加交付。仍未推送、未打 tag、未做目标机部署。
+
+### 11.1 后端：`GET /api/checkup`（管理体检聚合）
+
+- 新增 `http/checkup_api.rs`：capability `dashboard.read`，一次返回
+  `version`、`uptime_seconds`、`checked_at`、按 RBAC 过滤后的快照新鲜度列表、manifest 总状态。
+- 快照 kind → capability 复用 `rbac::CAP_TO_SNAPSHOT` 白名单，调用者没有某快照读取能力时该 kind 不出现；manifest 不是普通快照 kind，单独返回 `freshness` + `overall`（已由 SnapshotStore 校验）。
+- 只返回元数据（present/fresh/stale/age/generated_at/threshold），**不返回快照 data**；不读任意路径、不 fork 进程。
+- 复用 `/api/health` 的 `uptime_seconds` 口径（`routes::uptime_seconds()`），两处一致。
+- 新增 `tests/checkup_api.rs` 3 例：401/405 与非 dashboard.read 的 kind 过滤、版本/uptime/manifest overall、fresh/stale/missing 状态与「响应不含快照内容」红线。
+
+### 11.2 前端：管理体检页改用聚合结果
+
+- 「管理体检」页此前对每个读 capability 各发一个 GET（最多 13 个）；现在只请求一次 `/api/checkup`，7 个快照行从同一份响应派生，新增独立的「后端汇总」检查项（展示版本、运行时长、manifest 总状态）。
+- 语义：聚合请求失败 → 汇总项 fail、派生快照项 skipped（不伪造 fail）；无 `dashboard.read` → 汇总项 skipped 且不发请求；快照缺失/过期仍记 warn。
+- `tests/health.test.js` 7 例全部按新契约重写并通过。
+
+### 11.3 实测
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| 后端测试 | `cargo test --locked`（`TMPDIR=.tmp-1777`） | **89 项全绿**（28 单元 + 61 集成） |
+| 后端 Clippy | `cargo clippy --locked --all-targets -- -D warnings` | 零警告 |
+| 前端组件测试 | `npm test` | **29/29** |
+| 前端生产构建 | `npm run build` | 成功 |
+| npm audit | `npm audit --audit-level=high --registry=https://registry.npmjs.org` | 0 漏洞 |
+| ShellCheck | `shellcheck --severity=error`（既有排除表） | 137 脚本 0 失败 |
+| shfmt（CI format job） | `.toolchain/bin/shfmt -d` v3.12.0，按 CI 同款遍历 | **137 脚本 0 需格式化** |
+| Shell 全量回归 | `tests/run_regression.sh --level all` | 44 通过 / 0 失败 / 1 可选性能套件跳过 |
+| 安全/文档门禁 | web 源码扫描、敏感文件、入口可执行位、validate-docs | 全部通过 |
+
+说明：shfmt 是本轮临时下载到 `.toolchain/bin/shfmt`（v3.12.0，已 git 排除），仅用于本机对齐 CI；CI 用 `go install mvdan.cc/sh/v3/cmd/shfmt@v3.12.0`。
+
+### 11.4 文档
+
+- `plan.md` §15 状态表按当前工作树更新（P2/P4/P5/P7 的实际能力与 89 项测试/29 项前端测试/CI 门禁结果），原 2026-09-24 复核记录保留为历史引用。
+- `CHANGELOG.md`、`web/README.md` 同步本轮能力与验证数字。

@@ -2270,22 +2270,24 @@ sensitive file scan
 
 # 15. 分阶段实施路线
 
-## 当前完成状态（工作树复核，2026-09-24）
+## 当前完成状态（工作树复核，2026-10-18）
 
 | 阶段 | 状态 | 实际情况 |
 | --- | --- | --- |
 | P0 安全边界与 Snapshot 契约 | [DONE] | 快照采集、版本/类型校验、脱敏、原子安装、失败关闭和只读部署边界均有实现与针对性验证；目标机权限仍需部署验收。 |
 | P1 Rust 非特权后端骨架 | [DONE] | Axum、认证、会话、RBAC、CSRF、限流和 SQLite 已实现；Rust 门禁通过。 |
-| P2 只读系统 API | [DONE] | users/quota/resources/SMB/hosts/GPU/system-summary 已由快照 API 提供。 |
+| P2 只读系统 API | [DONE] | users/quota/resources/SMB/hosts/GPU/system-summary 已由快照 API 提供；另有 `GET /api/checkup` 后端聚合体检（按 capability 过滤快照新鲜度 + manifest 总状态）。 |
 | P3 Logs / Audit / Reports | [DONE] | 只读日志、审计分页/导出和报告索引 API 已实现。 |
-| P4 Web 自身身份与通知 | [PARTIAL] | CLI spool 投递 `user.created`/`user.disabled`；独立 Web outbox/worker 投递固定模板的 `security.login_failed`、`security.token_revoked`、`snapshot.freshness_changed`。真实目标机、真实 webhook 验收仍待完成；worker 假定单实例使用数据库。 |
-| P5 Ant Design 前端 | [PARTIAL] | React/Vite/Ant Design 页面已生产构建并在临时后端/browser 环境验证：密码+TOTP、主要数据页权限/交互、键盘导航与窄屏表格滚动通过。完整 WCAG/读屏器审计仍待验收，工程也未采用计划中的 Umi/ProComponents。 |
+| P4 Web 自身身份与通知 | [PARTIAL] | CLI spool 投递 `user.created`/`user.disabled`；独立 Web outbox/worker 投递固定模板的 `security.login_failed`、`security.token_revoked`、`snapshot.freshness_changed`。Web 自身安全审计 `web_audit` 已覆盖登录/注销/MFA/Token/Web 用户管理的写入，并提供只读 `GET /api/web-audit`（settings.manage）。真实目标机、真实 webhook 验收仍待完成；worker 假定单实例使用数据库。 |
+| P5 Ant Design 前端 | [PARTIAL] | React/Vite/Ant Design 页面已生产构建：登录/MFA、Dashboard、用户/配额/资源、SMB、主机/GPU、系统状态、日志、审计/报表、WeCom、通知、API Token、Web 用户、会话、管理体检、安全审计。前端组件测试 29/29；完整 WCAG/读屏器审计仍待验收，工程也未采用计划中的 Umi/ProComponents。 |
 | P6 Ubuntu Ops / 多主机观测 | [DONE] | system/filesystem/inode/systemd/APT/reboot/AppArmor 只读采集器已接入快照和回归；不可用能力按状态降级。实际主机采集结果依部署环境而异。 |
-| P7 Hardening / 回归 / 发布 | [PARTIAL] | Rust 65 项测试、前端构建、浏览器主要路径、聚焦安全测试和 Shell 回归通过；CI 增加后端/前端门禁。`v0.2.0` 是当前已发布版本，`v0.3.0` 候选版已准备并等待版本提交 CI；目标机部署与完整 WCAG/读屏器审计未完成。 |
+| P7 Hardening / 回归 / 发布 | [PARTIAL] | Rust 89 项测试、Clippy、前端 29 项组件测试、生产构建、`npm audit`（0 漏洞）、ShellCheck（137 脚本 0 错）、shfmt（137 脚本 0 需格式化）与全量 Shell 回归（44 通过 / 0 失败 / 1 可选性能套件跳过）通过；CI 已含后端/前端/安全/文档/格式门禁。`v0.2.0` 是当前已发布版本，`v0.3.0` 候选版已准备并等待版本提交 CI；目标机部署与完整 WCAG/读屏器审计未完成。 |
 
 复核记录见 [`docs/M1_REPOSITORY_AUDIT.md`](docs/M1_REPOSITORY_AUDIT.md)。
 
-本轮验证：Rust `cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked` 通过（65 个后端测试）；前端离线安装与生产构建通过，npm audit 报告 0 个漏洞，构建仍有 Ant Design `use client` 与主 bundle 体积提示。临时浏览器验证覆盖密码+TOTP、主要数据页权限/交互、键盘菜单和筛选、窄屏表格键盘滚动，页面错误为 0；尚未完成完整 WCAG/读屏器审计。聚焦 Shell 回归：安全加固 25/25、快照 25/25、Ops 7/7、事件 spool 11/11、systemd 边界 9/9、独立脚本 19/19、改密权限包装 19/19、远程 CLI 9/9 均通过。全仓 `tests/run_regression.sh --level all` 在一次性 ext4 clone 与私有 TMPDIR 下为 41 个通过、0 个失败、1 个可选性能套件跳过；P0 ShellCheck 使用本机 Mamba 包缓存中的可执行文件。原生 WeCom worker 不读取用户/IP/token/通知详情，只发送固定模板；真实 webhook、目标机服务与文件权限仍待验收。`v0.2.0` 仍是当前最新发布。
+2026-10-18 复核：`cargo test --locked` 通过（89 项 = 28 单元 + 61 集成），`cargo clippy --locked --all-targets -- -D warnings` 零警告；前端 `npm test` 29/29、`npm run build` 成功、`npm audit --audit-level=high` 0 漏洞；`shellcheck --severity=error` 137 个脚本 0 失败，`shfmt -d` 137 个脚本 0 需格式化，`tests/run_regression.sh --level all` 44 通过 / 0 失败 / 1 可选性能套件跳过。`cargo fmt --check` 在本 checkout 受 rustfmt 版本漂移影响（HEAD 上 48 个既有 `.rs` 即不满足 1.99.1 格式），不作为判据。
+
+> 2026-09-24 历史复核（保留原文）：Rust `cargo fmt --all -- --check`、`cargo clippy --locked --all-targets -- -D warnings`、`cargo test --locked` 通过（65 个后端测试）；前端离线安装与生产构建通过，npm audit 报告 0 个漏洞，构建仍有 Ant Design `use client` 与主 bundle 体积提示。临时浏览器验证覆盖密码+TOTP、主要数据页权限/交互、键盘菜单和筛选、窄屏表格键盘滚动，页面错误为 0；尚未完成完整 WCAG/读屏器审计。聚焦 Shell 回归：安全加固 25/25、快照 25/25、Ops 7/7、事件 spool 11/11、systemd 边界 9/9、独立脚本 19/19、改密权限包装 19/19、远程 CLI 9/9 均通过。全仓 `tests/run_regression.sh --level all` 在一次性 ext4 clone 与私有 TMPDIR 下为 41 个通过、0 个失败、1 个可选性能套件跳过；P0 ShellCheck 使用本机 Mamba 包缓存中的可执行文件。原生 WeCom worker 不读取用户/IP/token/通知详情，只发送固定模板；真实 webhook、目标机服务与文件权限仍待验收。`v0.2.0` 仍是当前最新发布。
 
 ## P0 — 安全边界与 Snapshot 契约
 
