@@ -10,6 +10,7 @@ import {
 } from './pages.jsx';
 import { ApiTokensPage, MfaPage, NotificationsPage } from './access.jsx';
 import { HealthCheckPage } from './health.jsx';
+import { SessionsPage, WebUsersPage } from './identity-admin.jsx';
 import { EmptyState, Icon, LoginPage, SnapshotStatus } from './ui.jsx';
 
 const { Header, Sider, Content } = Layout;
@@ -32,6 +33,9 @@ const NAV_ITEMS = [
     { key: 'system', zh: '系统状态', en: 'System status', capability: 'dashboard.read', icon: 'system' },
     { key: 'wecom', zh: '企业微信设置', en: 'WeCom settings', capability: 'wecom.manage', icon: 'settings' },
     { key: 'tokens', zh: 'API Token', en: 'API tokens', capability: 'tokens.manage', icon: 'resources' },
+    // Web 自身身份库的两个管理页：仍然只操作 Web 的数据库，绝不触碰 Linux 账户。
+    { key: 'web-users', zh: 'Web 用户', en: 'Web users', capability: 'web_users.manage', icon: 'users' },
+    { key: 'sessions', zh: '会话管理', en: 'Sessions', capability: 'sessions.manage', icon: 'clock' },
     // MFA 是已登录用户的自助操作，没有 capability 门控；过滤逻辑放行无 capability 的项。
     { key: 'mfa', zh: '双重验证', en: 'Two-factor', icon: 'audit' },
     // 管理体检同样是自助项：任何已登录用户都能跑，具体检查项在页面内按 capability 过滤。
@@ -51,6 +55,8 @@ const PAGE_COMPONENTS = {
   audit: AuditPage,
   notifications: NotificationsPage,
   tokens: ApiTokensPage,
+  'web-users': WebUsersPage,
+  sessions: SessionsPage,
   mfa: MfaPage,
   health: HealthCheckPage,
   wecom: WeComSettingsPage,

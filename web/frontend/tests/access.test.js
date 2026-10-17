@@ -43,6 +43,8 @@ async function harness(filename = 'access.jsx') {
     './access-model.js': model, './ui.jsx': ui, './pages.jsx': pages,
     // App.jsx 渲染的页面组件之一；这里只做链接桩，行为由 health.test.js 覆盖。
     './health.jsx': { HealthCheckPage: 'HealthCheckPage' },
+    // 同理：identity-admin.jsx 只是 App.jsx 的另一个页面组件，行为由 identity-admin.test.js 覆盖。
+    './identity-admin.jsx': { WebUsersPage: 'WebUsersPage', SessionsPage: 'SessionsPage' },
     './access.jsx': { MfaPage: 'MfaPage', ApiTokensPage: 'ApiTokensPage', NotificationsPage: 'NotificationsPage' },
   };
   const source = await readFile(new URL('../src/' + filename, import.meta.url), 'utf8');
