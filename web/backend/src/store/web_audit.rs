@@ -68,3 +68,63 @@ fn now_unix() -> i64 {
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
 }
+
+/// 一条从 `web_audit` 读出的审计记录（原始字段，脱敏在 HTTP 层做）。
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub id: i64,
+    pub ts: i64,
+    pub request_id: Option<String>,
+    pub web_user_id: Option<String>,
+    pub session_hash: Option<String>,
+    pub source_ip: Option<String>,
+    pub method: Option<String>,
+    pub route_name: Option<String>,
+    pub capability: Option<String>,
+    pub target: Option<String>,
+    pub result: Option<String>,
+}
+
+/// 审计查询过滤条件。空字符串由 HTTP 层归一为 None。
+pub struct ListFilter<'a> {
+    pub limit: usize,
+    pub cursor_id: Option<i64>,
+    pub result: Option<&'a str>,
+    pub route_name: Option<&'a str>,
+}
+
+/// 按 `id DESC` 读取一页审计记录（最多 `limit + 1` 条，供调用方判断是否还有下一页）。
+///
+/// 过滤条件全部参数化；`?N IS NULL OR column = ?N` 让「不过滤」与「精确匹配」共用同一条 SQL。
+pub fn list(conn: &Connection, filter: &ListFilter) -> Result<Vec<Row>, rusqlite::Error> {
+    let fetch = filter.limit.saturating_add(1);
+    let mut stmt = conn.prepare(
+        "SELECT id, ts, request_id, web_user_id, session_hash, source_ip,
+                method, route_name, capability, target, result
+         FROM web_audit
+         WHERE (?1 IS NULL OR id < ?1)
+           AND (?2 IS NULL OR result = ?2)
+           AND (?3 IS NULL OR route_name = ?3)
+         ORDER BY id DESC
+         LIMIT ?4",
+    )?;
+    let rows = stmt.query_map(
+        params![filter.cursor_id, filter.result, filter.route_name, fetch as i64],
+        |row| {
+            Ok(Row {
+                id: row.get(0)?,
+                ts: row.get(1)?,
+                request_id: row.get(2)?,
+                web_user_id: row.get(3)?,
+                session_hash: row.get(4)?,
+                source_ip: row.get(5)?,
+                method: row.get(6)?,
+                route_name: row.get(7)?,
+                capability: row.get(8)?,
+                target: row.get(9)?,
+                result: row.get(10)?,
+            })
+        },
+    )?;
+    rows.collect()
+}
