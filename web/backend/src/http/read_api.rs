@@ -160,6 +160,21 @@ async fn hosts(State(state): State<SharedState>, headers: HeaderMap) -> Result<R
     let (data, fresh) = read_with_freshness(&state.snapshots, "hosts");
     Ok(ok_read(data, fresh))
 }
+/// 本地主机 id 来自 **hosts 快照信封**的 `source` 字段（采集脚本 `--source`，默认 "local"）。
+///
+/// 快照信封由 `SnapshotStore::read` 校验：source 非空、≤64 字节、仅 `[A-Za-z0-9._-]`，
+/// 因此它是一个安全的比对标识。快照缺失/非法时回退 "local"，让前端固定调用的
+/// `/api/hosts/local` 语义稳定（并在 meta.freshness 里显式暴露 present=false）。
+/// 单次 `read_with_freshness` 同时取到 source 与 freshness，避免两次读取跨越原子替换。
+fn hosts_source(store: &SnapshotStore) -> (String, Value) {
+    let now = now_unix();
+    let (source, fresh) = match store.read_with_freshness("hosts", now) {
+        Some((envelope, fresh)) => (envelope.source, fresh),
+        None => ("local".to_string(), store.freshness("hosts", now)),
+    };
+    (source, serde_json::to_value(&fresh).unwrap_or(Value::Null))
+}
+
 /// GET /api/hosts/:id
 async fn host_detail(
     State(state): State<SharedState>,
@@ -168,13 +183,11 @@ async fn host_detail(
 ) -> Result<Response, ApiError> {
     let auth = authenticate(&state, &headers)?;
     auth.require("hosts.read")?;
-    let (data, fresh) = read_with_freshness(&state.snapshots, "hosts");
-    let source = data
-        .as_ref()
-        .and_then(|d| d.get("source").and_then(Value::as_str).map(str::to_string));
-    let matched = source.as_deref() == Some("local") && id == "local";
+    let (source, fresh) = hosts_source(&state.snapshots);
+    let matched = id == source;
+    // 不匹配时只回显「有没有这台主机」+ 本机 id，绝不回显任何快照内容。
     Ok(ok_read(
-        Some(json!({ "id": id, "matched": matched })),
+        Some(json!({ "id": id, "matched": matched, "source": source })),
         fresh,
     ))
 }
@@ -182,10 +195,15 @@ async fn host_detail(
 async fn host_gpu(
     State(state): State<SharedState>,
     headers: HeaderMap,
-    Path(_id): Path<String>,
+    Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let auth = authenticate(&state, &headers)?;
     auth.require("gpu.read")?;
+    let (source, _) = hosts_source(&state.snapshots);
+    if id != source {
+        // 只采集了本机 GPU 快照：其它主机「不存在」而不是「无权限」。
+        return Err(ApiError::NotFound);
+    }
     let (data, fresh) = read_with_freshness(&state.snapshots, "gpu");
     Ok(ok_read(data, fresh))
 }

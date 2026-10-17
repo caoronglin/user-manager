@@ -19,9 +19,27 @@ use crate::auth::password;
 use crate::auth::session::{self, Session, SessionStore};
 use crate::state::{AppState, SharedState};
 
+/// 进程起始时刻（首次健康检查时惰性初始化）。
+///
+/// health 是公开端点（无 capability），因此这里只能在第一次调用时取 `Instant::now`；
+/// `uptime_seconds` 的语义即「自本次进程首次健康检查以来的秒数」，进程内单调不减。
+static PROCESS_START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+fn process_start() -> std::time::Instant {
+    *PROCESS_START.get_or_init(std::time::Instant::now)
+}
+
 /// 只读健康检查（无 capability 要求，供探针/负载均衡）。
+/// 只暴露公开运行时信息（版本/运行时长），不含主机、路径、账号或任何配置。
 async fn health() -> Json<Value> {
-    Json(json!({ "ok": true, "data": { "status": "up" } }))
+    Json(json!({
+        "ok": true,
+        "data": {
+            "status": "up",
+            "version": env!("CARGO_PKG_VERSION"),
+            "uptime_seconds": process_start().elapsed().as_secs(),
+        }
+    }))
 }
 
 fn now_unix() -> i64 {
@@ -43,7 +61,8 @@ fn session_id_from_cookie(headers: &axum::http::HeaderMap) -> Option<String> {
     None
 }
 
-fn client_ip(state: &SharedState, headers: &axum::http::HeaderMap) -> String {
+/// 客户端 IP 占位（真实连接 IP 由反代层提供，P6）；登录与 MFA 挑战限流共用同一口径。
+pub(crate) fn client_ip(state: &SharedState, headers: &axum::http::HeaderMap) -> String {
     // 仅当配了 trusted_proxies 才考虑 X-Forwarded-For；否则用占位（真实连接 IP 由反代层提供，P6）。
     if !state.config.trusted_proxies.is_empty() {
         if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {

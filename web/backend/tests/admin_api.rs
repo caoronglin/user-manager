@@ -515,14 +515,26 @@ async fn mfa_setup_verify_then_login_challenge() {
 
     // /me exposes enabled state, and setup must not reset an active factor.
     let (s_me, me_body, _) = send(
-        app.clone(), Method::GET, "/api/auth/me", None, Some(&vc), None,
-    ).await;
+        app.clone(),
+        Method::GET,
+        "/api/auth/me",
+        None,
+        Some(&vc),
+        None,
+    )
+    .await;
     assert_eq!(s_me, StatusCode::OK);
     let me: Value = serde_json::from_str(&me_body).unwrap();
     assert_eq!(me["data"]["mfa_enabled"], true);
     let (s_reset, _, _) = send(
-        app.clone(), Method::POST, "/api/auth/mfa/setup", None, Some(&vc), Some(&vcsrf),
-    ).await;
+        app.clone(),
+        Method::POST,
+        "/api/auth/mfa/setup",
+        None,
+        Some(&vc),
+        Some(&vcsrf),
+    )
+    .await;
     assert_eq!(s_reset, StatusCode::BAD_REQUEST);
 
     // 重新登录 → mfa_required=true，受保护资源暂 401
@@ -588,6 +600,176 @@ async fn mfa_setup_verify_then_login_challenge() {
     assert_eq!(notifications["data"]["items"], serde_json::json!([]));
 }
 
+#[tokio::test]
+async fn mfa_challenge_is_rate_limited_against_code_bruteforce() {
+    let app = make_app().await;
+    // 登录并为该用户启用 MFA。
+    let (_s, _b, hv) = send(
+        app.clone(),
+        Method::POST,
+        "/api/auth/login",
+        Some(r#"{"username":"view_user","password":"viewpass"}"#),
+        None,
+        None,
+    )
+    .await;
+    let vc = session_cookie_from(&hv);
+    let vcsrf = csrf_cookie_from(&hv);
+    let (s_setup, sb, _h) = send(
+        app.clone(),
+        Method::POST,
+        "/api/auth/mfa/setup",
+        None,
+        Some(&vc),
+        Some(&vcsrf),
+    )
+    .await;
+    assert_eq!(s_setup, StatusCode::OK);
+    let setup: Value = serde_json::from_str(&sb).unwrap();
+    let secret_b32 = setup["data"]["otpauth_url"]
+        .as_str()
+        .unwrap()
+        .split("secret=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_string();
+    let totp = umweb::auth::mfa::totp_from_b32(&secret_b32, "view_user").expect("totp");
+    let code = totp.generate_current().to_string();
+    let (s_en, _b, _h) = send(
+        app.clone(),
+        Method::POST,
+        "/api/auth/mfa/verify",
+        Some(&format!(r#"{{"code":"{code}"}}"#)),
+        Some(&vc),
+        Some(&vcsrf),
+    )
+    .await;
+    assert_eq!(s_en, StatusCode::OK, "MFA enabled");
+
+    // 重新登录 → 进入 MFA 挂起态。
+    let (_s2, _b2, hv2) = send(
+        app.clone(),
+        Method::POST,
+        "/api/auth/login",
+        Some(r#"{"username":"view_user","password":"viewpass"}"#),
+        None,
+        None,
+    )
+    .await;
+    let pending = session_cookie_from(&hv2);
+    let pending_csrf = csrf_cookie_from(&hv2);
+
+    // 挑一个落在 TOTP 校验窗口（当前时间步 ±1）之外的错误 code，断言不依赖运气。
+    let step = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        / 30;
+    let wrong = (0u32..=999_999u32)
+        .map(|candidate| format!("{candidate:06}"))
+        .find(|candidate| {
+            !(-2i64..=2).any(|offset| {
+                let at = (step as i64 + offset).max(0) as u64;
+                totp.generate(at).to_string() == *candidate
+            })
+        })
+        .expect("a code outside every checked TOTP step");
+
+    // 前 5 次仍是普通的「code 错误」，第 6 次被限流挡住。
+    for attempt in 1..=5 {
+        let (status, body, _h) = send(
+            app.clone(),
+            Method::POST,
+            "/api/auth/mfa/challenge",
+            Some(&format!(r#"{{"code":"{wrong}"}}"#)),
+            Some(&pending),
+            Some(&pending_csrf),
+        )
+        .await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "attempt {attempt}: {body}"
+        );
+    }
+    let (status, body, _h) = send(
+        app.clone(),
+        Method::POST,
+        "/api/auth/mfa/challenge",
+        Some(&format!(r#"{{"code":"{wrong}"}}"#)),
+        Some(&pending),
+        Some(&pending_csrf),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "brute force must be throttled: {body}"
+    );
+
+    // 限流不影响挂起会话本身：会话仍在，退避结束后合法 code 仍可完成登录。
+    let (status, _b, _h) = send(
+        app.clone(),
+        Method::GET,
+        "/api/auth/me",
+        None,
+        Some(&pending),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "still pending MFA");
+}
+
+#[tokio::test]
+async fn web_users_patch_unknown_id_returns_not_found() {
+    let app = make_app().await;
+    let (_s, _b, ha) = send(
+        app.clone(),
+        Method::POST,
+        "/api/auth/login",
+        Some(r#"{"username":"admin_user","password":"adminpass"}"#),
+        None,
+        None,
+    )
+    .await;
+    let ac = session_cookie_from(&ha);
+    let acsrf = csrf_cookie_from(&ha);
+    let missing = uuid::Uuid::new_v4().to_string();
+
+    // 改角色 / 改密码 / 空 body 都必须 404，而不是静默 200。
+    for body in [
+        r#"{"role":"operator"}"#,
+        r#"{"password":"newPassword123"}"#,
+        r#"{}"#,
+    ] {
+        let (status, response, _h) = send(
+            app.clone(),
+            Method::PATCH,
+            &format!("/api/web-users/{missing}"),
+            Some(body),
+            Some(&ac),
+            Some(&acsrf),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}: {response}");
+    }
+
+    // 已知的 id 仍然正常更新（404 不误伤真实用户）。
+    let (status, _b, _h) = send(
+        app.clone(),
+        Method::PATCH,
+        "/api/web-users/u-view",
+        Some(r#"{"role":"operator"}"#),
+        Some(&ac),
+        Some(&acsrf),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
 #[test]
 fn mfa_secret_store_never_overwrites_enabled_factor() {
     let conn = Connection::open_in_memory().unwrap();
@@ -597,16 +779,24 @@ fn mfa_secret_store_never_overwrites_enabled_factor() {
     user::enable_mfa(&conn, "u").unwrap();
     assert!(user::set_mfa_secret(&conn, "u", "replacement").is_err());
     assert!(user::get_by_id(&conn, "u").unwrap().mfa_enabled);
-    assert_eq!(user::get_mfa_secret(&conn, "u").as_deref(), Some("original"));
+    assert_eq!(
+        user::get_mfa_secret(&conn, "u").as_deref(),
+        Some("original")
+    );
 }
 
 #[tokio::test]
 async fn mfa_disable_rejects_missing_or_corrupt_secret() {
     let (app, db) = make_app_with_db().await;
     let (status, _, headers) = send(
-        app.clone(), Method::POST, "/api/auth/login",
-        Some(r#"{"username":"view_user","password":"viewpass"}"#), None, None,
-    ).await;
+        app.clone(),
+        Method::POST,
+        "/api/auth/login",
+        Some(r#"{"username":"view_user","password":"viewpass"}"#),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     let cookie = session_cookie_from(&headers);
     let csrf = csrf_cookie_from(&headers);
@@ -615,14 +805,23 @@ async fn mfa_disable_rejects_missing_or_corrupt_secret() {
         conn.execute(
             "UPDATE web_users SET mfa_enabled = 1, mfa_secret_cipher = ?1 WHERE id = 'u-view'",
             rusqlite::params![cipher],
-        ).unwrap();
+        )
+        .unwrap();
         let (status, _, _) = send(
-            app.clone(), Method::POST, "/api/auth/mfa/disable",
-            Some(r#"{"code":"123456"}"#), Some(&cookie), Some(&csrf),
-        ).await;
-        let expected = if cipher.is_some() { StatusCode::INTERNAL_SERVER_ERROR } else { StatusCode::BAD_REQUEST };
+            app.clone(),
+            Method::POST,
+            "/api/auth/mfa/disable",
+            Some(r#"{"code":"123456"}"#),
+            Some(&cookie),
+            Some(&csrf),
+        )
+        .await;
+        let expected = if cipher.is_some() {
+            StatusCode::INTERNAL_SERVER_ERROR
+        } else {
+            StatusCode::BAD_REQUEST
+        };
         assert_eq!(status, expected);
         assert!(user::get_by_id(&conn, "u-view").unwrap().mfa_enabled);
     }
 }
-

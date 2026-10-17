@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### Added
+
+- Add a read-only **Health check** page to the Web console: it probes service health, the current session, snapshot freshness for every permitted read capability, and the Web configuration endpoints, then reports pass / warning / failed / skipped results with an overall score. No new endpoint, no privileged action and no write path is involved.
+- Add client-side search, pagination, sorting and date-range filtering to the users, resources, reports, SMB, notifications and audit lists; notification lists can now filter by event type.
+- Expose `version` and `uptime_seconds` on the public `/api/health` response (no host, path, account or configuration details are included).
+
+### Fixed
+
+- Derive the local host id from the validated `hosts` snapshot envelope in `GET /api/hosts/:id`; the previous check read a field that the snapshot data never contains, so every host id was reported as unmatched. `GET /api/hosts/:id/gpu` now returns 404 for unknown hosts instead of replying with the local GPU snapshot for any id.
+- Rate-limit `POST /api/auth/mfa/challenge` with the same IP + user exponential backoff as login, so a pending session cannot be used to brute-force a 6-digit TOTP code.
+- Return 404 when `PATCH /api/web-users/:id` targets an unknown web user instead of silently returning 200.
+- Expand the "system and settings" submenu whenever a nested page (health, MFA, API tokens, WeCom settings) is opened directly by hash, and remove two dead variables in the dashboard and users pages.
+
+### Validation
+
+- Backend: `cargo test --locked` passes (28 unit + 47 integration tests); `cargo clippy --locked --all-targets -- -D warnings` is clean. `cargo fmt --check` is inconclusive in this checkout because the installed rustfmt (1.99.1) reformats files that older releases left unchanged; only intentionally edited files were kept formatted.
+- Frontend: `node --experimental-vm-modules --test tests/*.test.js` passes 16/16 and `npm run build` succeeds.
+- These checks ran locally with a self-installed Rust toolchain; no target-host deployment, live WeCom delivery or full WCAG audit was performed.
+
 ## 0.3.0 (unreleased — 已推送 main，未打 tag)
 
 > 状态说明：本节记录的是**尚未发布**的候选版本。截至 2026-10-11，远端 tag 仍只有 `v0.1.0`、`v0.2.0` 两个，但本文件与其支撑代码**已进入 Git 历史并推送到 `origin/main`**。此前 2026-10-02 记录的「未进入 Git 历史」已随本次推送失效。

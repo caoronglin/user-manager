@@ -34,7 +34,9 @@ async fn mfa_setup(
     let conn = state.db.lock().unwrap();
     let user = crate::store::user::get_by_id(&conn, &auth.user_id).ok_or_else(unauth)?;
     if user.mfa_enabled {
-        return Err(bad("MFA already enabled; disable it with a valid code first"));
+        return Err(bad(
+            "MFA already enabled; disable it with a valid code first",
+        ));
     }
     crate::store::user::set_mfa_secret(&conn, &auth.user_id, &cipher).map_err(|_| internal())?;
     drop(conn);
@@ -78,6 +80,17 @@ async fn mfa_challenge(
     if !session.mfa_required || session.mfa_done {
         // 未处于 MFA 挂起态。
         return Err(unauth());
+    }
+    // 限流：TOTP 只有 6 位，挂起会话可被持续猜测，必须与登录同一套退避口径限流。
+    let ip = crate::http::routes::client_ip(&state, &headers);
+    let key = format!("mfa|{ip}|{}", session.user_id);
+    if state.rate_limiter.hit(&key).is_err() {
+        tracing::info!(
+            event = "security.mfa_challenge_throttled",
+            reason = "rate_limited",
+            "mfa challenge throttled"
+        );
+        return Err(crate::error::ApiError::RateLimited);
     }
     let conn = state.db.lock().unwrap();
     let cipher = crate::store::user::get_mfa_secret(&conn, &session.user_id).ok_or_else(unauth)?;
@@ -180,6 +193,10 @@ async fn web_users_update(
     let auth = authenticate(&state, &headers)?;
     auth.require("web_users.manage")?;
     let conn = state.db.lock().unwrap();
+    // 未知 id 必须 404：写接口对不存在用户静默 200 会让调用方误以为已生效。
+    if crate::store::user::get_by_id(&conn, &id).is_none() {
+        return Err(crate::error::ApiError::NotFound);
+    }
     if let Some(role) = body.get("role").and_then(Value::as_str) {
         if !VALID_ROLES.contains(&role) {
             return Err(bad("invalid role"));

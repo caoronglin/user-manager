@@ -533,3 +533,43 @@ REPORT_DIR="$DATA_DIR/report"
 ### 相关但已过时的过程文档
 
 `task_plan.md`、`progress.md`、`findings.md`、`.ai-memory/project_memory.md` 记录 2026-05 至 08 的开发过程，**不反映当前状态**，仅作历史参考。
+
+---
+
+## 8. 2026-10-18 增量（在本文基线之上的本轮变更）
+
+> 本节是 2026-10-05 基线之后的新增记录，不推翻上文任何历史结论；上文的「核实时间 / 提交计数」仍锚定旧基线。
+> 本轮在本地自备 Rust 1.99.1 与 Node 26 环境完成实现与复验，**未推送、未打 tag、未做目标机部署**。
+
+### 8.1 前端
+
+| 项 | 内容 |
+| --- | --- |
+| 新增「管理体检」页（`#/health`） | `web/frontend/src/health.jsx`：13 项只读 GET 自检——`/api/health`、当前会话、MFA 状态、各读 capability 对应的快照接口、通知未读数、WeCom 配置、API Token 列表。输出 通过/警告/失败/跳过 + 圆形评分；无权限项标 skipped 且不发请求。仅调用既有 GET 接口，不新增写路径 |
+| 列表体验 | 用户/资源/报告列表新增客户端搜索与分页（20/页）；报告按 `modified_at` 排序；SMB 两表分页（10/页）；审计新增 `from`/`to` 日期范围（只填结束日期时补 `23:59:59`，非法日期忽略）；通知新增事件类型筛选（复用后端 `type` 参数，切换时清空游标） |
+| 交互与清理 | 以 `#/health`、`#/mfa`、`#/tokens` 直接进入时「系统与设置」分组自动展开；删除 Dashboard 与用户页两个未使用变量 |
+
+### 8.2 后端
+
+| 项 | 内容 |
+| --- | --- |
+| `/api/health` | 增加 `version`（`CARGO_PKG_VERSION`）与 `uptime_seconds`；仍为公开只读端点，不含主机/路径/账号信息 |
+| `/api/hosts/:id`、`/api/hosts/:id/gpu` | 本机 id 改为取自已校验快照信封的 `source`（默认 `local`，支持多主机 `--source`）；未知主机的 GPU 返回 404 而非复用本机 GPU 快照 |
+| `POST /api/auth/mfa/challenge` | 与登录共用 `rate_limiter`（IP + user 双维、指数退避），关闭 6 位 TOTP 的无限重试面 |
+| `PATCH /api/web-users/:id` | 未知 id 返回 404（此前静默 200） |
+
+### 8.3 本轮实测
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| 后端测试 | `cargo test --locked`（`TMPDIR` 指向 `chmod 1777` 目录） | **75 项全绿**（28 单元 + 47 集成） |
+| 后端 Clippy | `cargo clippy --locked --all-targets -- -D warnings` | 零警告 |
+| 前端组件测试 | `node --experimental-vm-modules --test tests/*.test.js` | **16/16 通过**（access 9 + health 7） |
+| 前端生产构建 | `npm run build` | 成功（约 2 s） |
+| Web 安全门禁 | `bash scripts/check_web_security.sh web/backend/src` | OK |
+
+**环境限定（不是回归）**：
+
+1. `cargo fmt --check` 在本 checkout 不可作为判据——rustfmt 1.99.1 会重排 HEAD 中 48 个既有 `.rs` 文件，属工具链版本漂移；本轮只保证被修改文件按新格式输出。
+2. `crypto::tests::private_files_allow_sticky_shared_temp_parent` 要求 `/tmp` 为 sticky 且 world-writable；本容器 `/tmp` 为 `0755` 时会失败。用 `TMPDIR=<chmod 1777 dir>` 运行即通过（上述 75 项即在此方式下取得）。
+3. 未做目标机部署、真实 WeCom webhook 投递、完整 WCAG/读屏器审计；CI 的新一轮运行结果尚未取得。

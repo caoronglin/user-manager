@@ -101,6 +101,51 @@ fn write_users_snapshot(dir: &str, generated_at: &str) {
     .unwrap();
 }
 
+/// 写入一个信封快照；`kind` 必须与文件名/内容一致，`source` 即该快照采集自哪台主机。
+fn write_snapshot(
+    dir: &str,
+    kind: &str,
+    source: &str,
+    generated_at: &str,
+    data: serde_json::Value,
+) {
+    let env = serde_json::json!({
+        "schema_version": 1,
+        "protocol": "user-manager-snapshot-v1",
+        "kind": kind,
+        "generator": "user-manager",
+        "source": source,
+        "generated_at": generated_at,
+        "threshold_seconds": 120,
+        "data": data,
+    });
+    std::fs::write(
+        format!("{dir}/{kind}.json"),
+        serde_json::to_vec_pretty(&env).unwrap(),
+    )
+    .unwrap();
+}
+
+fn now_generated_at() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    timestamp_rfc3339(now as i64)
+}
+
+async fn login_viewer(app: &axum::Router) -> String {
+    let (_s, _b, headers) = send(
+        app.clone(),
+        Method::POST,
+        "/api/auth/login",
+        Some(r#"{"username":"viewer_user","password":"viewerpass"}"#),
+        None,
+    )
+    .await;
+    session_cookie_from(&headers)
+}
+
 #[tokio::test]
 async fn read_users_requires_auth() {
     let (app, _snap) = make_app(true).await;
@@ -275,6 +320,187 @@ async fn admin_can_list_sessions_and_bad_password_is_401() {
     )
     .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn host_detail_matches_the_snapshot_source_and_gpu_is_local_only() {
+    let (app, snap) = make_app(true).await;
+    let generated = now_generated_at();
+    write_snapshot(
+        &snap,
+        "hosts",
+        "local",
+        &generated,
+        serde_json::json!({ "hosts": [ {"hostname":"local","secret_marker":"host-payload"} ], "count": 1 }),
+    );
+    write_snapshot(
+        &snap,
+        "gpu",
+        "local",
+        &generated,
+        serde_json::json!({ "devices": [ {"index":0,"name":"NVIDIA A100"} ], "count": 1 }),
+    );
+    let cookie = login_viewer(&app).await;
+
+    // 信封 source 即本机 id：/api/hosts/local 匹配。
+    let (status, body, _) = send(
+        app.clone(),
+        Method::GET,
+        "/api/hosts/local",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["data"]["id"], "local");
+    assert_eq!(v["data"]["matched"], true);
+    assert_eq!(v["data"]["source"], "local");
+    assert_eq!(v["meta"]["freshness"]["present"], true);
+    assert_eq!(v["meta"]["freshness"]["fresh"], true);
+
+    // 其它主机 → 200 + matched=false，且不得回显任何快照内容。
+    let (status, body, _) = send(
+        app.clone(),
+        Method::GET,
+        "/api/hosts/other",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["data"]["id"], "other");
+    assert_eq!(v["data"]["matched"], false);
+    assert!(v["data"].get("hosts").is_none(), "no snapshot payload");
+    assert!(!body.contains("host-payload"));
+
+    // 本机 GPU 快照照常返回，结构与 freshness 不变。
+    let (status, body, _) = send(
+        app.clone(),
+        Method::GET,
+        "/api/hosts/local/gpu",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["data"]["devices"][0]["name"], "NVIDIA A100");
+    assert_eq!(v["meta"]["freshness"]["present"], true);
+    assert_eq!(v["meta"]["freshness"]["fresh"], true);
+
+    // 未知主机的 GPU 不存在 → 404（不是 403）。
+    for unknown in ["/api/hosts/nope/gpu", "/api/hosts/other/gpu"] {
+        let (status, _b, _h) = send(app.clone(), Method::GET, unknown, None, Some(&cookie)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{unknown} must be 404");
+    }
+}
+
+#[tokio::test]
+async fn host_endpoints_follow_a_non_local_snapshot_source() {
+    // 多主机采集时 source 是 host_id：判定必须来自信封，不能硬编码 "local"。
+    let (app, snap) = make_app(true).await;
+    let generated = now_generated_at();
+    write_snapshot(
+        &snap,
+        "hosts",
+        "compute-01",
+        &generated,
+        serde_json::json!({ "hosts": [ {"hostname":"compute-01"} ], "count": 1 }),
+    );
+    write_snapshot(
+        &snap,
+        "gpu",
+        "compute-01",
+        &generated,
+        serde_json::json!({ "devices": [ {"index":0,"name":"NVIDIA H100"} ], "count": 1 }),
+    );
+    let cookie = login_viewer(&app).await;
+
+    let (status, body, _) = send(
+        app.clone(),
+        Method::GET,
+        "/api/hosts/compute-01",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["data"]["matched"], true);
+    assert_eq!(v["data"]["source"], "compute-01");
+
+    let (status, body, _) = send(
+        app.clone(),
+        Method::GET,
+        "/api/hosts/compute-01/gpu",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["data"]["devices"][0]["name"], "NVIDIA H100");
+
+    // 硬编码的 "local" 在该部署里并不是本机。
+    let (status, body, _) = send(
+        app.clone(),
+        Method::GET,
+        "/api/hosts/local",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["data"]["matched"], false);
+    let (status, _b, _h) = send(
+        app,
+        Method::GET,
+        "/api/hosts/local/gpu",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn missing_hosts_snapshot_falls_back_to_local_with_explicit_freshness() {
+    // hosts 快照从未生成：仍能回答「本机叫什么」，但必须显式标识 present=false。
+    let (app, _snap) = make_app(true).await;
+    let cookie = login_viewer(&app).await;
+    let (status, body, _) = send(
+        app.clone(),
+        Method::GET,
+        "/api/hosts/local",
+        None,
+        Some(&cookie),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(v["data"]["matched"], true);
+    assert_eq!(v["data"]["source"], "local");
+    assert_eq!(v["meta"]["freshness"]["present"], false);
+    assert_eq!(v["meta"]["freshness"]["fresh"], false);
+}
+
+#[tokio::test]
+async fn host_endpoints_require_auth() {
+    let (app, snap) = make_app(true).await;
+    write_snapshot(
+        &snap,
+        "gpu",
+        "local",
+        &now_generated_at(),
+        serde_json::json!({ "devices": [], "count": 0 }),
+    );
+    for uri in ["/api/hosts/local", "/api/hosts/local/gpu"] {
+        let (status, _b, _h) = send(app.clone(), Method::GET, uri, None, None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{uri}");
+    }
 }
 
 #[tokio::test]
