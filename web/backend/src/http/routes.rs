@@ -30,6 +30,11 @@ fn process_start() -> std::time::Instant {
     *PROCESS_START.get_or_init(std::time::Instant::now)
 }
 
+/// 进程内单调不减的运行秒数；`/api/health` 与 `/api/checkup` 共用同一口径。
+pub(crate) fn uptime_seconds() -> u64 {
+    process_start().elapsed().as_secs()
+}
+
 /// 只读健康检查（无 capability 要求，供探针/负载均衡）。
 /// 只暴露公开运行时信息（版本/运行时长），不含主机、路径、账号或任何配置。
 async fn health() -> Json<Value> {
@@ -38,7 +43,7 @@ async fn health() -> Json<Value> {
         "data": {
             "status": "up",
             "version": env!("CARGO_PKG_VERSION"),
-            "uptime_seconds": process_start().elapsed().as_secs(),
+            "uptime_seconds": uptime_seconds(),
         }
     }))
 }
@@ -407,6 +412,8 @@ pub fn build_router(state: AppState) -> Router {
         .merge(crate::http::reports_api::router())
         // Web 自身安全审计（settings.manage，只读）
         .merge(crate::http::web_audit_api::router())
+        // 管理体检聚合（dashboard.read，只读快照元数据）
+        .merge(crate::http::checkup_api::router())
         // 变更类路由（带 CSRF/Origin）
         .merge(mutating)
         // 注意：此处不注册任何 users/smb/hosts/system 的写路由。

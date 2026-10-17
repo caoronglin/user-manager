@@ -3,6 +3,7 @@
 pub mod admin_api;
 pub mod audit;
 pub mod audit_api;
+pub mod checkup_api;
 pub mod logs_api;
 pub mod middleware;
 pub mod notifications_api;
