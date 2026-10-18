@@ -611,7 +611,14 @@ create_user() {
     fi
 
     priv_useradd -d "$home" -s /bin/bash -m "$username" || return 1
-    echo "$username:$password" | priv_chpasswd || return 1
+    if ! printf '%s:%s\n' "$username" "$password" | priv_chpasswd; then
+        # 撤销刚创建的账号，但保留主目录，避免删除预先存在的科研数据。
+        msg_err "密码初始化失败，尝试回滚新账户: $username"
+        if ! priv_userdel "$username"; then
+            msg_warn "用户删除回滚失败，需人工检查账户状态: $username"
+        fi
+        return 1
+    fi
 
     # SMB 账号同步（失败仅警告，不影响用户创建）
     if ! _smb_sync_password "$username" "$password"; then
@@ -740,6 +747,14 @@ ensure_user_group() {
 add_user_to_group() {
     local username="${1:-}" group_name="${2:-}"
     require_user "$username" || return 1
+    # 学生普通组配置不允许通过附加组获得管理员或宿主机高权限。
+    # 如需系统管理权限，必须使用独立的管理员授权流程，而不是创建用户时自动赋予。
+    case "$group_name" in
+    root | sudo | wheel | admin | adm | docker | lxd | disk | shadow | systemd-journal | libvirt)
+        msg_err "禁止在普通用户组配置中加入高权限组: $group_name"
+        return 1
+        ;;
+    esac
     ensure_user_group "$group_name" || return 1
     priv_usermod -aG "$group_name" "$username" || return 1
     record_user_event "$username" "group_add" "$group_name" 2>/dev/null || true
@@ -1050,6 +1065,35 @@ _um_get_disabled_record() {
     local username="$1"
     [[ -f "$DISABLED_USERS_FILE" ]] || return 1
     grep -F -- "${username}"$'\t' "$DISABLED_USERS_FILE" | tail -n 1
+}
+
+# 原子迁移暂停/禁用记录；兼容现行 Tab 和早期逗号分隔格式。
+# 在账户改名后调用，失败时应保持新账户锁定，禁止假报完整成功。
+_um_rename_disabled_record() {
+    local old="${1:-}" new="${2:-}" tmp rc
+    [[ -n "$old" && -n "$new" && "$old" != "$new" ]] || return 1
+    [[ -f "$DISABLED_USERS_FILE" ]] || return 0
+    tmp=$(mktemp) || return 1
+    if ! awk -v old="$old" -v new="$new" '
+        {
+            if (index($0, new "\t") == 1 || index($0, new ",") == 1) {
+                conflict = 1
+            }
+            if (index($0, old "\t") == 1 || index($0, old ",") == 1) {
+                print new substr($0, length(old) + 1)
+            } else {
+                print
+            }
+        }
+        END { if (conflict) exit 1 }
+    ' "$DISABLED_USERS_FILE" >"$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    _um_write_disabled_records "$tmp"
+    rc=$?
+    rm -f "$tmp"
+    return "$rc"
 }
 
 _um_remove_disabled_record() {
