@@ -275,7 +275,7 @@ generate_html_overview_section() {
         df_line=$(df -B1 "$mp" 2>/dev/null | awk 'NR==2 {print $2, $3}')
         if [[ -n "$df_line" ]]; then
             local t u
-            read -r t u <<<"$df_line"
+            IFS=' ' read -r t u <<<"$df_line"
             total_disk_bytes=$((total_disk_bytes + t))
             used_disk_bytes=$((used_disk_bytes + u))
         fi
@@ -1123,7 +1123,7 @@ analyze_operation_trends() {
         if (date >= cutoff) daily[date]++
     } END {
         for (d in daily) printf "%s %d\n", d, daily[d]
-    }' | sort | while read -r date count; do
+    }' | sort | while IFS=' ' read -r date count; do
         local bar=""
         local i
         for ((i = 0; i < count && i < 40; i++)); do
@@ -1140,7 +1140,7 @@ analyze_operation_trends() {
         users[$2]++
     } END {
         for (u in users) printf "%d %s\n", users[u], u
-    }' | sort -rn | head -10 | while read -r count username; do
+    }' | sort -rn | head -10 | while IFS=' ' read -r count username; do
         printf "  ${C_BOLD}%-16s${C_RESET} ${C_RESET}%d 次操作${C_RESET}\n" "$username" "$count"
     done
 
@@ -1153,7 +1153,7 @@ analyze_operation_trends() {
         hours[hour+0]++
     } END {
         for (h = 0; h < 24; h++) printf "%02d %d\n", h, hours[h]+0
-    }' | while read -r hour count; do
+    }' | while IFS=' ' read -r hour count; do
         local bar=""
         local i
         for ((i = 0; i < count && i < 30; i++)); do

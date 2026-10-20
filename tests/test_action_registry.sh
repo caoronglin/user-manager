@@ -287,4 +287,64 @@ else
     test_fail "expected RC=$RL_ERR_RUNTIME, got RC=$rc"
 fi
 
+test_start "resource CLI: 不存在的用户返回 RL_ERR_RUNTIME 且提示用户不存在"
+# 回归：直接 `id -u "$user"` 会漏出裸错误行，且外层 rc 仍为 0（危险操作假成功）。
+rl_missing_user="rlnosuchuser$$-$RANDOM"
+missing_user_stderr="$TMP_DIR/resource_missing_user.stderr"
+if rl_action_users_resource_cli --remove "$rl_missing_user" 2>"$missing_user_stderr"; then
+    missing_user_rc=0
+else
+    missing_user_rc=$?
+fi
+missing_user_err="$(<"$missing_user_stderr")"
+if [[ "$missing_user_rc" == "$RL_ERR_RUNTIME" ]] &&
+    [[ "$missing_user_err" == *"用户不存在"* ]] &&
+    [[ "$missing_user_err" != *"no such user"* ]]; then
+    test_pass
+else
+    test_fail "expected RC=$RL_ERR_RUNTIME + 用户不存在提示, got RC=$missing_user_rc stderr=$missing_user_err"
+fi
+
+test_start "resource CLI: 所有需要 UID 的分支对不存在用户都返回 RL_ERR_RUNTIME"
+rl_missing_branch_ok=1
+for rl_missing_mode in --get --effective --set --runtime-set --runtime-reset; do
+    branch_stderr="$TMP_DIR/resource_missing_${rl_missing_mode//-/}.stderr"
+    rl_action_users_resource_cli "$rl_missing_mode" "$rl_missing_user" 2>"$branch_stderr"
+    branch_rc=$?
+    if [[ "$branch_rc" != "$RL_ERR_RUNTIME" ]] || [[ "$(<"$branch_stderr")" != *"用户不存在"* ]]; then
+        rl_missing_branch_ok=0
+    fi
+done
+if [[ "$rl_missing_branch_ok" == "1" ]]; then
+    test_pass
+else
+    test_fail "存在未校验用户名的分支（--get/--effective/--set/--runtime-set/--runtime-reset）"
+fi
+
+test_start "resource CLI: 真实存在的用户仍正常分发并传入解析出的 UID"
+rl_dispatch_log=""
+remove_resource_limits() { rl_dispatch_log="remove:$1"; return 0; }
+if rl_action_users_resource_cli --remove root >/dev/null 2>&1 &&
+    [[ "$rl_dispatch_log" == "remove:0" ]]; then
+    test_pass
+else
+    test_fail "存在的用户未正确分发: dispatch=$rl_dispatch_log"
+fi
+unset -f remove_resource_limits
+
+test_start "resource CLI: 未知模式优先返回用法提示而不是用户不存在"
+unknown_mode_stderr="$TMP_DIR/resource_unknown_mode.stderr"
+if rl_action_users_resource_cli --nosuchmode "$rl_missing_user" 2>"$unknown_mode_stderr"; then
+    unknown_mode_rc=0
+else
+    unknown_mode_rc=$?
+fi
+if [[ "$unknown_mode_rc" == "$RL_ERR_PARAM" ]] &&
+    [[ "$(<"$unknown_mode_stderr")" == *"用法: rl-user-resource.sh"* ]] &&
+    [[ "$(<"$unknown_mode_stderr")" != *"用户不存在"* ]]; then
+    test_pass
+else
+    test_fail "未知模式的错误提示不正确: rc=$unknown_mode_rc stderr=$(<"$unknown_mode_stderr")"
+fi
+
 test_suite_end

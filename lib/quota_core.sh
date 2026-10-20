@@ -144,7 +144,7 @@ get_user_quota_info() {
                 }
             ')
             if [[ -n "$quota_line" ]]; then
-                read -r used_kb limit_kb <<<"$quota_line"
+                IFS=' ' read -r used_kb limit_kb <<<"$quota_line"
             fi
         fi
     fi
@@ -163,7 +163,7 @@ get_user_quota_info() {
         if [[ -n "$quota_line" ]]; then
             # 部分 quota-tools 版本会因无关 tmpfs 挂载警告返回非零，
             # 但目标用户的数值报告仍是可用的。
-            read -r used_kb limit_kb <<<"$quota_line"
+            IFS=' ' read -r used_kb limit_kb <<<"$quota_line"
         elif ((repquota_rc != 0)); then
             msg_err "无法读取挂载点 $mp 的配额报告"
             return 1
@@ -336,7 +336,7 @@ show_disk_overview() {
         [[ -z "$df_line" ]] && continue
 
         local total_bytes used_bytes avail_bytes pct_str
-        read -r total_bytes used_bytes avail_bytes pct_str <<<"$df_line"
+        IFS=' ' read -r total_bytes used_bytes avail_bytes pct_str <<<"$df_line"
         local pct=${pct_str//%/}
         [[ "$pct" =~ ^[0-9]+$ ]] || pct=0
 
@@ -429,7 +429,7 @@ quota_mount_health() {
         msg_err "无法读取挂载信息: $mp"
         return 1
     }
-    read -r source fstype options <<<"$mount_info"
+    IFS=' ' read -r source fstype options <<<"$mount_info"
     [[ -n "$source" && -n "$fstype" ]] || return 1
     quota_user="unavailable"
     quota_group="unavailable"

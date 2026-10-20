@@ -325,7 +325,7 @@ show_user_process_resources() {
         "PID" "CPU%" "MEM%" "线程" "命令"
     draw_line 60
 
-    echo "$ps_output" | tail -n +2 | while read -r pid pcpu pmem nlwp comm; do
+    echo "$ps_output" | tail -n +2 | while IFS=' ' read -r pid pcpu pmem nlwp comm; do
         printf "  %-8s %-8s %-8s %-8s %s\n" "$pid" "$pcpu" "$pmem" "$nlwp" "$comm"
     done
 
@@ -413,12 +413,14 @@ rl_resource_apply_runtime_limits() {
         declare -F audit_success >/dev/null 2>&1 &&
             audit_success "RESOURCE_SET_PROPERTY" "$rl_unit" "runtime ${rl_properties[*]}" || true
         return 0
+    else
+        # $? 必须在本分支内取值：if 条件为假且无 else 时 if 复合命令状态为 0，
+        # 在 if 之后取 $? 会把失败的 systemctl 当成功返回（危险操作假成功）。
+        local rl_rc=$?
+        declare -F audit_failure >/dev/null 2>&1 &&
+            audit_failure "RESOURCE_SET_PROPERTY" "$rl_unit" "runtime apply failed rc=$rl_rc ${rl_properties[*]}" || true
+        return "$rl_rc"
     fi
-
-    local rl_rc=$?
-    declare -F audit_failure >/dev/null 2>&1 &&
-        audit_failure "RESOURCE_SET_PROPERTY" "$rl_unit" "runtime apply failed rc=$rl_rc ${rl_properties[*]}" || true
-    return "$rl_rc"
 }
 
 rl_resource_reset_runtime_limits() {
@@ -439,12 +441,13 @@ rl_resource_reset_runtime_limits() {
         declare -F audit_success >/dev/null 2>&1 &&
             audit_success "RESOURCE_RESET_PROPERTY" "$rl_unit" "runtime ${rl_properties[*]}" || true
         return 0
+    else
+        # 同上：$? 只在 else 分支内取，避免把失败的 systemctl 当成功。
+        local rl_rc=$?
+        declare -F audit_failure >/dev/null 2>&1 &&
+            audit_failure "RESOURCE_RESET_PROPERTY" "$rl_unit" "runtime reset failed rc=$rl_rc ${rl_properties[*]}" || true
+        return "$rl_rc"
     fi
-
-    local rl_rc=$?
-    declare -F audit_failure >/dev/null 2>&1 &&
-        audit_failure "RESOURCE_RESET_PROPERTY" "$rl_unit" "runtime reset failed rc=$rl_rc ${rl_properties[*]}" || true
-    return "$rl_rc"
 }
 
 get_current_resource_limits() {

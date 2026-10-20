@@ -52,37 +52,37 @@ shift || true
 
 case "$rl_cmd" in
 list)
-    rl_action_run smb.list cli "$@"
+    rl_action_run smb.list cli "$@" || exit $?
     ;;
 status)
-    rl_action_run smb.status cli "$@"
+    rl_action_run smb.status cli "$@" || exit $?
     ;;
 show)
-    rl_action_run smb.show cli "$@"
+    rl_action_run smb.show cli "$@" || exit $?
     ;;
 password)
-    rl_action_run smb.password cli "$@"
+    rl_action_run smb.password cli "$@" || exit $?
     ;;
 disable)
-    rl_action_run smb.disable cli "$@"
+    rl_action_run smb.disable cli "$@" || exit $?
     ;;
 enable)
-    rl_action_run smb.enable cli "$@"
+    rl_action_run smb.enable cli "$@" || exit $?
     ;;
 remove)
-    rl_action_run smb.remove cli "$@"
+    rl_action_run smb.remove cli "$@" || exit $?
     ;;
 shares)
-    rl_action_run smb.shares cli "$@"
+    rl_action_run smb.shares cli "$@" || exit $?
     ;;
 share-add)
-    rl_action_run smb.share.add cli "$@"
+    rl_action_run smb.share.add cli "$@" || exit $?
     ;;
 share-remove)
-    rl_action_run smb.share.remove cli "$@"
+    rl_action_run smb.share.remove cli "$@" || exit $?
     ;;
 include)
-    rl_action_run smb.include cli "$@"
+    rl_action_run smb.include cli "$@" || exit $?
     ;;
 *)
     rl_usage >&2

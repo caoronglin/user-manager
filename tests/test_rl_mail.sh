@@ -217,5 +217,32 @@ else
     rl_not_ok "邮件队列未支持账户/硬配额模板分发"
 fi
 
+# ---------------------------------------------------------------------------
+# 生产环境 IFS 回归：CLI 入口统一设置 IFS=$'\n\t'（不含空格）。
+# _rl_mail_secret_validate_file 依赖 stat 的空白分隔输出解析 owner/mode/links/%F，
+# 缺少显式 IFS 时 %F（含空格的 "regular file"）会挤进 links，合法密钥文件被误拒。
+# ---------------------------------------------------------------------------
+rl_secret_file="$rl_tmpdir/secret.token"
+printf 'token\n' >"$rl_secret_file"
+chmod 600 "$rl_secret_file"
+
+if (
+    IFS=$'\n\t'
+    _rl_mail_secret_validate_file "$rl_secret_file"
+); then
+    rl_ok "生产 IFS(\$'\\n\\t') 下合法 0600 密钥文件仍通过校验"
+else
+    rl_not_ok "生产 IFS(\$'\\n\\t') 下合法 0600 密钥文件被误拒"
+fi
+
+if ! (
+    IFS=$'\n\t'
+    _rl_mail_secret_validate_file "$rl_tmpdir/definitely-missing.token"
+); then
+    rl_ok "生产 IFS(\$'\\n\\t') 下不存在的密钥文件仍被拒绝"
+else
+    rl_not_ok "生产 IFS(\$'\\n\\t') 下不存在的密钥文件被误接受"
+fi
+
 printf 'passed=%s failed=%s\n' "$rl_pass" "$rl_fail"
 [[ "$rl_fail" -eq 0 ]]

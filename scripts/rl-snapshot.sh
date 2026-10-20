@@ -213,11 +213,15 @@ collect_smb() {
         # The read-only query may warn through msg_warn on stdout when its helper
         # is unavailable. Suppress only that human message so it cannot become a username.
         msg_warn() { :; }
-        smb_list_users 2>/dev/null | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null || printf '[]'
+        # { cmd || true; } 隔离查询失败：否则 pipefail 会让整条管道失败，
+        # 与 jq 成功输出的 [] 叠加后变成 "[]\n[]"，--argjson 解析失败并波及整个采集器。
+        { smb_list_users 2>/dev/null || true; } | jq -R -s 'split("\n") | map(select(length > 0))' 2>/dev/null || printf '[]'
     )"
-    shares="$(smb_share_list 2>/dev/null | jq -R -s '
+    shares="$(
+        { smb_share_list 2>/dev/null || true; } | jq -R -s '
         split("\n") | map(select(length > 0))
-        | map(split("|") | {name: .[0], path: (.[1] // "")})' 2>/dev/null || printf '[]')"
+        | map(split("|") | {name: .[0], path: (.[1] // "")})' 2>/dev/null || printf '[]'
+    )"
     jq -cn \
         --arg available "$available" \
         --arg service_active "$svc" \

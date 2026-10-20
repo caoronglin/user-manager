@@ -164,6 +164,108 @@ else
 fi
 unset AUDIT_LOG_BACKEND USER_MANAGER_AUDIT_BACKEND
 
+# ============================================================
+# 审计查询（audit_query）
+# ============================================================
+
+# 保证有可查询的记录，并固定“今天”以便做日期范围断言
+audit_log "QUERY_OP" "query_target" "SUCCESS" "query detail" "erin"
+audit_today="$(date +%Y-%m-%d)"
+
+test_start "audit_query: 有匹配记录时返回记录内容且 rc=0"
+audit_q_out="$(audit_query "QUERY_OP" "" "" 2>&1)"
+audit_q_rc=$?
+if ((audit_q_rc == 0)) && [[ "$audit_q_out" == *"QUERY_OP"* ]]; then
+    test_pass
+else
+    test_fail "正常查询失败 (rc=$audit_q_rc): $(printf '%s' "$audit_q_out" | tail -n 2 | tr '\n' ' ')"
+fi
+
+test_start "audit_query: 无匹配记录时提示未找到并返回 0"
+audit_q_miss_out="$(audit_query "NOSUCH_OP_XYZ" "nosuchuserXYZ" "" 2>&1)"
+audit_q_miss_rc=$?
+if ((audit_q_miss_rc == 0)) && [[ "$audit_q_miss_out" == *"未找到匹配记录"* ]]; then
+    test_pass
+else
+    test_fail "无匹配被当成内部错误 (rc=$audit_q_miss_rc): $(printf '%s' "$audit_q_miss_out" | tr '\n' ' ')"
+fi
+
+test_start "audit_query: 日期过滤无命中时提示未找到并返回 0"
+audit_q_date_miss_out="$(audit_query "QUERY_OP" "" "1999-01-01:1999-01-02" 2>&1)"
+audit_q_date_miss_rc=$?
+if ((audit_q_date_miss_rc == 0)) && [[ "$audit_q_date_miss_out" == *"未找到匹配记录"* ]]; then
+    test_pass
+else
+    test_fail "日期过滤无命中被当成内部错误 (rc=$audit_q_date_miss_rc): $(printf '%s' "$audit_q_date_miss_out" | tr '\n' ' ')"
+fi
+
+test_start "audit_query: 合法日期范围仍能过滤出当天记录"
+audit_q_date_out="$(audit_query "QUERY_OP" "" "$audit_today" 2>&1)"
+audit_q_date_rc=$?
+if ((audit_q_date_rc == 0)) && [[ "$audit_q_date_out" == *"QUERY_OP"* ]] &&
+    [[ "$audit_q_date_out" != *"BOTH_TEST"* ]]; then
+    test_pass
+else
+    test_fail "日期范围过滤失效 (rc=$audit_q_date_rc): $(printf '%s' "$audit_q_date_out" | tail -n 2 | tr '\n' ' ')"
+fi
+
+test_start "audit_query: 非法日期返回参数错误码且不读取日志"
+audit_q_bad_out="$(audit_query "QUERY_OP" "" "notadate" 2>/dev/null)"
+audit_q_bad_rc=$?
+audit_q_bad_err="$(audit_query "QUERY_OP" "" "notadate" 2>&1 >/dev/null)"
+if ((audit_q_bad_rc == "${RL_ERR_PARAM:-1}")) &&
+    [[ "$audit_q_bad_err" == *"日期"* ]] &&
+    [[ "$audit_q_bad_err" == *"格式"* ]] &&
+    [[ "$audit_q_bad_out" != *"QUERY_OP"* ]]; then
+    test_pass
+else
+    test_fail "非法日期未返回参数错误 (rc=$audit_q_bad_rc, stderr: $(printf '%s' "$audit_q_bad_err" | tr '\n' ' '))"
+fi
+
+test_start "audit_query: 非法日期范围（起止颠倒）返回参数错误码"
+audit_q_rev_out="$(audit_query "QUERY_OP" "" "2026-05-02:2026-05-01" 2>/dev/null)"
+audit_q_rev_rc=$?
+audit_q_rev_err="$(audit_query "QUERY_OP" "" "2026-05-02:2026-05-01" 2>&1 >/dev/null)"
+if ((audit_q_rev_rc == "${RL_ERR_PARAM:-1}")) &&
+    [[ "$audit_q_rev_err" == *"日期"* ]] &&
+    [[ "$audit_q_rev_out" != *"QUERY_OP"* ]]; then
+    test_pass
+else
+    test_fail "颠倒日期范围未被拒绝 (rc=$audit_q_rev_rc)"
+fi
+
+test_start "audit_query: 非法日历日期（2026-13-45）返回参数错误码"
+audit_q_cal_out="$(audit_query "QUERY_OP" "" "2026-13-45" 2>/dev/null)"
+audit_q_cal_rc=$?
+if ((audit_q_cal_rc == "${RL_ERR_PARAM:-1}")) && [[ -z "$audit_q_cal_out" ]]; then
+    test_pass
+else
+    test_fail "非法日历日期未被拒绝 (rc=$audit_q_cal_rc)"
+fi
+
+test_start "audit_query: 查询失败（grep 非 0/1）返回 1 并给出清晰错误"
+audit_q_fail_out="$(audit_query "[" "" "" 2>&1)"
+audit_q_fail_rc=$?
+if ((audit_q_fail_rc == 1)) &&
+    [[ "$audit_q_fail_out" == *"读取"* || "$audit_q_fail_out" == *"查询"* ]] &&
+    [[ "$audit_q_fail_out" != *"未找到匹配记录"* ]]; then
+    test_pass
+else
+    test_fail "查询失败被误报为无结果 (rc=$audit_q_fail_rc): $(printf '%s' "$audit_q_fail_out" | tr '\n' ' ')"
+fi
+
+test_start "audit_query: 日志文件不存在时返回 1 并提示"
+audit_saved_log="$AUDIT_LOG_FILE"
+mv "$audit_saved_log" "$audit_saved_log.bak" 2>/dev/null
+audit_q_nofile_out="$(audit_query "QUERY_OP" "" "" 2>&1)"
+audit_q_nofile_rc=$?
+mv "$audit_saved_log.bak" "$audit_saved_log" 2>/dev/null
+if ((audit_q_nofile_rc == 1)) && [[ "$audit_q_nofile_out" == *"不存在"* ]]; then
+    test_pass
+else
+    test_fail "日志缺失处理异常 (rc=$audit_q_nofile_rc): $(printf '%s' "$audit_q_nofile_out" | tr '\n' ' ')"
+fi
+
 reset_fake_journal_tools
 rm -rf "$fake_bin_dir"
 rm -rf "$test_data_dir"

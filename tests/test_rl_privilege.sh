@@ -367,5 +367,48 @@ else
     test_fail "check_permission 未通过 acl_get_current_level 获取管理员权限，退出码: $permission_chain_rc"
 fi
 
+test_start "ACL 缓存全局数组: bootstrap 函数内加载后仍然存在（安全闸门）"
+# 必须走真实 bootstrap 加载路径：直接 source access_control.sh 复现不了
+# `_um_source_module` 在函数内 source 导致 declare -A 变成局部变量的问题。
+rl_acl_probe_user="$(getent passwd 2>/dev/null | awk -F: '$3 != 0 { print $1; exit }' || true)"
+if [[ -z "$rl_acl_probe_user" ]]; then
+    rl_acl_probe_user="nobody"
+fi
+rl_acl_boot_out="$(env bash -c '
+set -uo pipefail
+# $1=TEST_TMPDIR  $2=project_root  $3=probe_user
+export USER_MANAGER_DATA_BASE="$1/data"
+mkdir -p "$USER_MANAGER_DATA_BASE"
+SCRIPT_DIR="$2"
+source "$2/lib/bootstrap.sh"
+um_load_profile full || exit 90
+# 1) 缓存必须是全局关联数组（declare -p 成功）
+declare -p _ACL_CACHE >/dev/null 2>&1 || exit 91
+declare -p _ACL_CACHE_TIMESTAMP >/dev/null 2>&1 || exit 92
+# 2) root 必须解析出级别 0 且返回 0
+lvl="$(acl_get_current_level root)" || exit 93
+[[ "$lvl" == "0" ]] || exit 94
+# 3) 非 root 用户不得因空级别被当成 root 放行
+probe="$3"
+lvl2="$(acl_get_current_level "$probe")" || exit 95
+[[ "$lvl2" =~ ^[0-9]+$ ]] || exit 96
+[[ "$lvl2" -ge 1 ]] || exit 97
+acl_is_at_least 0 "$probe" && exit 98
+acl_is_at_least 0 root || exit 99
+# 4) 缓存 set/get/clear 闭环正常
+acl_cache_set rl_probe v1 || exit 100
+out=""; acl_cache_get rl_probe out || exit 101
+[[ "$out" == "v1" ]] || exit 102
+acl_cache_clear
+out2=""; acl_cache_get rl_probe out2 && exit 103
+printf "ok level=%s probe=%s\n" "$lvl2" "$probe"
+' _ "$TEST_TMPDIR" "$rl_project_root" "$rl_acl_probe_user" 2>&1)"
+rl_acl_rc=$?
+if [[ "$rl_acl_rc" == "0" && "$rl_acl_boot_out" == ok\ level=* ]]; then
+    test_pass
+else
+    test_fail "ACL 缓存未保持全局（闸门可能把未知级别当 root 放行）: rc=$rl_acl_rc out=$rl_acl_boot_out"
+fi
+
 cleanup_test_env
 test_suite_end

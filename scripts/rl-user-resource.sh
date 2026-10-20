@@ -11,7 +11,8 @@ rl_project_root="$(dirname "$rl_script_dir")"
 
 rl_usage() {
     cat <<'EOF'
-用法: rl-user-resource.sh --get <用户名>\n用法: rl-user-resource.sh --effective <用户名>  # 只读 TasksMax / EffectiveTasksMax
+用法: rl-user-resource.sh --get <用户名>
+用法: rl-user-resource.sh --effective <用户名>  # 只读 TasksMax / EffectiveTasksMax
 用法: rl-user-resource.sh --set <用户名> <CPU配额> <内存限制>
 用法: rl-user-resource.sh --runtime-set <用户名> <CPU配额> <内存限制>
 用法: rl-user-resource.sh --runtime-reset <用户名>
@@ -32,4 +33,6 @@ LIB_DIR="$rl_project_root/lib"
 source "$rl_project_root/lib/bootstrap.sh"
 um_load_profile full
 action_register_defaults_once
-rl_action_run users.resource cli "$@"
+# handler 失败（缺参、非法用户名等）已自行输出中文原因，
+# 这里用 || 承接避免 set -e 的 ERR trap 追加一条无信息量的裸行号提示。
+rl_action_run users.resource cli "$@" || exit $?

@@ -21,9 +21,12 @@ readonly -A ACL_LEVEL_NAMES=(
 )
 
 # 权限缓存
-declare -A _ACL_CACHE=()
+# 使用守卫式全局声明：bootstrap 的 _um_source_module 在函数内 source 本模块，
+# 普通 `declare -A` 会变成该函数的局部变量并随函数返回丢失，导致权限闸门
+# 在 set -u 下把未知级别当 root 放行。
+declare -p _ACL_CACHE >/dev/null 2>&1 || declare -gA _ACL_CACHE=()
 readonly ACL_CACHE_TTL=300 # 缓存有效期 5 分钟
-declare -A _ACL_CACHE_TIMESTAMP=()
+declare -p _ACL_CACHE_TIMESTAMP >/dev/null 2>&1 || declare -gA _ACL_CACHE_TIMESTAMP=()
 
 # 审计日志配置
 readonly ACL_AUDIT_LOG="${ACL_AUDIT_LOG:-$DATA_BASE/logs/audit.log}"

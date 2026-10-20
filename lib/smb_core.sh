@@ -164,15 +164,25 @@ smb_list_users() {
         return 0
     fi
 
-    local output
+    local output rc=0
     if declare -F priv_pdbedit >/dev/null 2>&1; then
-        output=$(priv_pdbedit -L 2>/dev/null) || return 0
+        output=$(priv_pdbedit -L 2>/dev/null) || rc=$?
     else
-        output=$(pdbedit -L 2>/dev/null) || return 0
+        output=$(pdbedit -L 2>/dev/null) || rc=$?
     fi
+
+    # 读取失败与“没有 SMB 用户”必须区分：静默返回 0 会让调用方误判为空列表
+    if ((rc != 0)); then
+        _smb_msg_err "无法读取 SMB 用户列表（pdbedit 退出码: ${rc}）"
+        return 1
+    fi
+
+    # 成功但没有用户：正常输出空
+    [[ -n "$output" ]] || return 0
 
     # pdbedit -L 输出格式: username:uid:fullname
     printf '%s\n' "$output" | awk -F: 'NF >= 2 {print $1}' | sort -u
+    return 0
 }
 
 # 查询单个 SMB 用户是否存在（只读）
@@ -194,7 +204,16 @@ smb_show_user_status() {
         return 0
     }
 
-    if smb_user_exists "$username"; then
+    # 先取一次列表并区分“读取失败”与“确实不存在”：
+    # smb_list_users 读失败时返回 1，不能折叠成“用户不存在”。
+    local smb_users_output smb_list_rc=0
+    smb_users_output=$(smb_list_users 2>/dev/null) || smb_list_rc=$?
+    if ((smb_list_rc != 0)); then
+        _smb_msg_err "无法读取 SMB 用户列表，无法判断用户 ${username} 的 SMB 状态"
+        return 1
+    fi
+
+    if printf '%s\n' "$smb_users_output" | grep -Fxq -- "$username"; then
         printf '用户 %s: SMB 账户存在\n' "$username"
     else
         printf '用户 %s: SMB 账户不存在\n' "$username"

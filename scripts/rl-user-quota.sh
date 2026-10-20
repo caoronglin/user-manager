@@ -12,7 +12,8 @@ rl_project_root="$(dirname "$rl_script_dir")"
 rl_usage() {
     cat <<'EOF'
 用法: rl-user-quota.sh --get <用户名>
-用法: rl-user-quota.sh --set <用户名> <配额> [挂载点]\n用法: rl-user-quota.sh --health [挂载点]  # 只读检查磁盘配额状态
+用法: rl-user-quota.sh --set <用户名> <配额> [挂载点]
+用法: rl-user-quota.sh --health [挂载点]  # 只读检查磁盘配额状态
 
 选项:
   -h, --help  显示此帮助
@@ -29,4 +30,6 @@ LIB_DIR="$rl_project_root/lib"
 source "$rl_project_root/lib/bootstrap.sh"
 um_load_profile full
 action_register_defaults_once
-rl_action_run users.quota cli "$@"
+# handler 失败（例如 --health 检出不可读报告）已自行输出中文原因，
+# 这里用 || 承接避免 set -e 的 ERR trap 追加一条无信息量的裸行号提示。
+rl_action_run users.quota cli "$@" || exit $?

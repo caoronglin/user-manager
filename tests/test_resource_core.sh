@@ -220,5 +220,34 @@ else
     test_fail "未正确读取有效任务上限: $effective_out"
 fi
 
+test_start "资源限制：runtime set/reset 失败时透传 systemctl 退出码（不得假成功）"
+# 回归：`if priv_systemctl ...; then return 0; fi` 之后取 $? 得到的是 if 复合命令的
+# 状态（条件为假且无 else 时为 0），会把失败的运行时限制当成成功。
+priv_systemctl() { return 3; }
+rl_resource_apply_runtime_limits "$rl_test_uid" "50%" "1G" >/dev/null 2>&1
+rl_apply_fail_rc=$?
+rl_resource_reset_runtime_limits "$rl_test_uid" >/dev/null 2>&1
+rl_reset_fail_rc=$?
+priv_systemctl() {
+    printf '%s\n' "$*" >>"$rl_systemctl_log"
+    return 0
+}
+if [[ "$rl_apply_fail_rc" == "3" && "$rl_reset_fail_rc" == "3" ]]; then
+    test_pass
+else
+    test_fail "systemctl 失败时未透传退出码: apply=$rl_apply_fail_rc reset=$rl_reset_fail_rc"
+fi
+
+test_start "资源限制：runtime set/reset 成功时仍返回 0"
+rl_resource_apply_runtime_limits "$rl_test_uid" "50%" "1G" >/dev/null 2>&1
+rl_apply_ok_rc=$?
+rl_resource_reset_runtime_limits "$rl_test_uid" >/dev/null 2>&1
+rl_reset_ok_rc=$?
+if [[ "$rl_apply_ok_rc" == "0" && "$rl_reset_ok_rc" == "0" ]]; then
+    test_pass
+else
+    test_fail "systemctl 成功时退出码退化: apply=$rl_apply_ok_rc reset=$rl_reset_ok_rc"
+fi
+
 cleanup_test_env
 test_suite_end

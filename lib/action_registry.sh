@@ -181,14 +181,26 @@ rl_action_users_quota_cli() {
             idx=$(printf '%02d' "$disk_num")
             mp="${DATA_BASE}/data${idx}"
             mountpoint -q "$mp" 2>/dev/null || continue
-            ((found += 1))
-            quota_mount_health "$mp" || ((failed += 1))
+            # 用赋值而非 ((found += 1))：算术命令在结果为 0 时返回非零，
+            # 在 set -e 下会触发 ERR trap。
+            found=$((found + 1))
+            if ! quota_mount_health "$mp"; then
+                failed=$((failed + 1))
+            fi
         done
-        ((found > 0 && failed == 0))
-        return $?
+        if ((found == 0)); then
+            printf '错误: 未发现已挂载的数据盘，无法检查磁盘配额状态\n' >&2
+            return 1
+        fi
+        printf '汇总: 已检查 %d 个挂载点，失败 %d 个\n' "$found" "$failed"
+        if ((failed > 0)); then
+            printf '错误: %d 个挂载点中 %d 个配额报告不可读\n' "$found" "$failed" >&2
+            return 1
+        fi
+        return 0
     fi
     [[ -n "$rl_username" ]] || {
-        printf '用法: rl-user-quota.sh --get <用户名> | --set <用户名> <配额> [挂载点] | --health [挂载点]\\n' >&2
+        printf '用法: rl-user-quota.sh --get <用户名> | --set <用户名> <配额> [挂载点] | --health [挂载点]\n' >&2
         return "$RL_ERR_PARAM"
     }
     [[ -n "$rl_mp" ]] || rl_mp="$(get_user_mountpoint "$(get_user_home "$rl_username")")"
@@ -219,16 +231,29 @@ rl_action_users_resource_cli() {
     }
 
     case "$rl_mode" in
-    --get) get_current_resource_limits "$rl_username" ;;
-    --effective) rl_resource_effective_tasks "$rl_username" ;;
-    --set) configure_resource_limits "$rl_username" "${3:-}" "${4:-}" ;;
-    --runtime-set) rl_resource_apply_runtime_limits "$(id -u "$rl_username")" "${3:-}" "${4:-}" ;;
-    --runtime-reset) rl_resource_reset_runtime_limits "$(id -u "$rl_username")" ;;
-    --remove) remove_resource_limits "$(id -u "$rl_username")" ;;
+    --get | --effective | --set | --runtime-set | --runtime-reset | --remove) ;;
     *)
         printf '用法: rl-user-resource.sh --get <用户名> | --effective <用户名> | --set <用户名> <CPU> <内存> | --runtime-set <用户名> <CPU> <内存> | --runtime-reset <用户名> | --remove <用户名>\n' >&2
         return "$RL_ERR_PARAM"
         ;;
+    esac
+
+    # 所有分支都需要真实 UID：先解析并校验用户名，
+    # 避免裸 `id -u` 错误行外泄，且失败时必须返回非零（否则危险操作假成功）。
+    # 按文件头错误码规范，用户不存在属运行时错误（3），不是参数格式错误（1）。
+    local rl_uid
+    if ! rl_uid="$(id -u "$rl_username" 2>/dev/null)" || [[ -z "$rl_uid" ]]; then
+        printf '用户不存在: %s\n' "$rl_username" >&2
+        return "$RL_ERR_RUNTIME"
+    fi
+
+    case "$rl_mode" in
+    --get) get_current_resource_limits "$rl_username" ;;
+    --effective) rl_resource_effective_tasks "$rl_username" ;;
+    --set) configure_resource_limits "$rl_username" "${3:-}" "${4:-}" ;;
+    --runtime-set) rl_resource_apply_runtime_limits "$rl_uid" "${3:-}" "${4:-}" ;;
+    --runtime-reset) rl_resource_reset_runtime_limits "$rl_uid" ;;
+    --remove) remove_resource_limits "$rl_uid" ;;
     esac
 }
 
@@ -266,7 +291,7 @@ rl_action_smb_status_cli() {
 rl_action_smb_show_cli() {
     local username="${1:-}"
     [[ -n "$username" ]] || {
-        printf '用法: smb.show <用户名>\n' >&2
+        printf '用法: rl-smb-manage.sh show <用户名>\n' >&2
         return "$RL_ERR_PARAM"
     }
     smb_show_user_status "$username"
@@ -275,7 +300,7 @@ rl_action_smb_show_cli() {
 rl_action_smb_password_cli() {
     local username="${1:-}" password="${2:-}"
     [[ -n "$username" ]] || {
-        printf '用法: smb.password <用户名> [密码]\n' >&2
+        printf '用法: rl-smb-manage.sh password <用户名> [密码]\n' >&2
         return "$RL_ERR_PARAM"
     }
     if [[ -z "$password" ]]; then
@@ -290,7 +315,7 @@ rl_action_smb_password_cli() {
 rl_action_smb_disable_cli() {
     local username="${1:-}"
     [[ -n "$username" ]] || {
-        printf '用法: smb.disable <用户名>\n' >&2
+        printf '用法: rl-smb-manage.sh disable <用户名>\n' >&2
         return "$RL_ERR_PARAM"
     }
     smb_disable_user "$username"
@@ -299,7 +324,7 @@ rl_action_smb_disable_cli() {
 rl_action_smb_enable_cli() {
     local username="${1:-}"
     [[ -n "$username" ]] || {
-        printf '用法: smb.enable <用户名>\n' >&2
+        printf '用法: rl-smb-manage.sh enable <用户名>\n' >&2
         return "$RL_ERR_PARAM"
     }
     smb_enable_existing_user "$username"
@@ -308,7 +333,7 @@ rl_action_smb_enable_cli() {
 rl_action_smb_remove_cli() {
     local username="${1:-}"
     [[ -n "$username" ]] || {
-        printf '用法: smb.remove <用户名>\n' >&2
+        printf '用法: rl-smb-manage.sh remove <用户名>\n' >&2
         return "$RL_ERR_PARAM"
     }
     smb_delete_user "$username"
@@ -321,7 +346,7 @@ rl_action_smb_share_list_cli() {
 rl_action_smb_share_add_cli() {
     local name="${1:-}" path="${2:-}" readonly="${3:-no}"
     [[ -n "$name" && -n "$path" ]] || {
-        printf '用法: smb.share.add <共享名> <路径> [yes|no]\n' >&2
+        printf '用法: rl-smb-manage.sh share-add <共享名> <路径> [yes|no]\n' >&2
         return "$RL_ERR_PARAM"
     }
     smb_share_add "$name" "$path" "$readonly"
@@ -330,7 +355,7 @@ rl_action_smb_share_add_cli() {
 rl_action_smb_share_remove_cli() {
     local name="${1:-}"
     [[ -n "$name" ]] || {
-        printf '用法: smb.share.remove <共享名>\n' >&2
+        printf '用法: rl-smb-manage.sh share-remove <共享名>\n' >&2
         return "$RL_ERR_PARAM"
     }
     smb_share_remove "$name"
@@ -350,7 +375,7 @@ rl_action_smb_include_cli() {
         smb_ensure_include
         ;;
     *)
-        printf '用法: smb.include <status|ensure>\n' >&2
+        printf '用法: rl-smb-manage.sh include <status|ensure>\n' >&2
         return "$RL_ERR_PARAM"
         ;;
     esac

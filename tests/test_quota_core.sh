@@ -238,6 +238,75 @@ if ! quota_mount_health /mnt/data07 >/dev/null 2>&1; then
 else
     test_fail "未挂载的文件系统应返回非零"
 fi
+
+# ---------------------------------------------------------------------------
+# 生产环境 IFS 回归
+# 所有 CLI 入口脚本（run.sh / user_manager.sh / scripts/rl-*.sh）统一设置
+# IFS=$'\n\t'（不含空格）。库函数里任何“按空白分隔字段”的裸 read 都会因此
+# 把整行塞进第一个变量。以下用例在子 shell 中模拟该生产环境。
+#
+# 注意：桩函数同样不能依赖 IFS。此处重装的 findmnt 桩用 ${!#} 取末位参数，
+# 因为 "$*" 在 IFS=$'\n\t' 下以换行拼接，会让上游按空格构造的匹配模式全部落空。
+# ---------------------------------------------------------------------------
+quota_test_stub_findmnt() {
+    findmnt() {
+        case "${!#}" in
+        SOURCE,FSTYPE,OPTIONS) printf '/dev/sdf ext4 rw,usrquota,grpquota\n' ;;
+        SOURCE) printf '/dev/sdf\n' ;;
+        *) return 1 ;;
+        esac
+    }
+}
+
+test_start "配额：生产 IFS(\$'\\n\\t') 下 get_user_quota_info 仍返回正确字节"
+bad_ifs_quota="$(
+    IFS=$'\n\t'
+    quota_test_stub_findmnt
+    get_user_quota_info alice /mnt/data06 2>/dev/null
+)"
+assert_equals "43008:2097152" "$bad_ifs_quota" "生产 IFS 下配额不能退化为 0:0"
+
+test_start "配额健康检查：生产 IFS(\$'\\n\\t') 下可读报告应判定成功"
+bad_ifs_health_rc=0
+bad_ifs_health="$(
+    IFS=$'\n\t'
+    quota_test_stub_findmnt
+    quota_mount_health /mnt/data06 2>/dev/null
+)" || bad_ifs_health_rc=$?
+if [[ "$bad_ifs_health_rc" -eq 0 ]] &&
+    [[ "$bad_ifs_health" == *"filesystem=ext4"* ]] &&
+    [[ "$bad_ifs_health" == *"user_report=readable"* ]]; then
+    test_pass
+else
+    test_fail "生产 IFS 下健康检查应返回 0 且含 filesystem=/user_report=，rc=$bad_ifs_health_rc 输出: $bad_ifs_health"
+fi
+
+test_start "磁盘概览：生产 IFS(\$'\\n\\t') 下 df 字段仍能正确拆分"
+bad_ifs_overview_rc=0
+bad_ifs_overview="$(
+    IFS=$'\n\t'
+    ALL_DISKS=(5)
+    DATA_BASE="$TEST_TMPDIR/mnt"
+    mountpoint() {
+        local p="${2:-$1}"
+        [[ "$p" == "$DATA_BASE/data05" ]]
+    }
+    df() {
+        printf 'Filesystem 1B-blocks Used Available Use%% Mounted on\n'
+        printf '/dev/mock 2147483648 1073741824 1073741824 50%% %s\n' "$DATA_BASE/data05"
+    }
+    show_disk_overview
+)" || bad_ifs_overview_rc=$?
+# 2147483648 B = 2.0 GB，1073741824 B = 1.0 GB（total/used/avail）
+if [[ "$bad_ifs_overview_rc" -eq 0 ]] &&
+    [[ "$bad_ifs_overview" == *"2.0 GB"* ]] &&
+    [[ "$bad_ifs_overview" == *"1.0 GB"* ]] &&
+    [[ "$bad_ifs_overview" == *"data05"* ]]; then
+    test_pass
+else
+    test_fail "生产 IFS 下 df 概览应显示 2.0 GB / 1.0 GB，rc=$bad_ifs_overview_rc 输出: $bad_ifs_overview"
+fi
+
 unset -f priv_quota priv_repquota findmnt
 
 cleanup_test_env

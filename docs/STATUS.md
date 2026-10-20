@@ -91,6 +91,15 @@
 | `cdabb37` | `docs` 收录独立审计与守卫消融实验产物（含 `.validation/`） |
 | `8d99219` | `docs` 本文与 `PROGRESS.md` / `ARCHITECTURE.md` / `DEEPWIKI.md` 的事实订正 |
 
+### 2.1.4 本轮（2026-10-18 第五轮）新增的 1 个提交
+
+| 提交 | 说明 |
+| --- | --- |
+| `fix(cli): 修复经典 CLI 的 IFS 解析、权限闸门与假成功缺陷` | 修复经典 CLI 的 IFS 空白分列解析、ACL 权限闸门、runtime 限制假成功、审计无匹配误报内部错误、SMB 用户列表失败伪装成空列表、未知参数静默进菜单等 13 类缺陷（详见 §12） |
+
+> 该提交于 2026-10-20 复验后才落地；复验记录见 §12.3。本节不写自身 SHA
+> （改写文档会改变该 SHA），以 `git log --oneline` 的主题行定位。
+
 ### 2.2 整理前的未提交改动构成（已全部提交）
 
 整理前工作树有 **97 项**未提交改动：80 个已跟踪文件被修改，17 项未跟踪。以下构成记录当时的状况，现已全部落地。
@@ -693,3 +702,83 @@ REPORT_DIR="$DATA_DIR/report"
 
 - `plan.md` §15 状态表按当前工作树更新（P2/P4/P5/P7 的实际能力与 89 项测试/29 项前端测试/CI 门禁结果），原 2026-09-24 复核记录保留为历史引用。
 - `CHANGELOG.md`、`web/README.md` 同步本轮能力与验证数字。
+
+---
+
+## 12. 2026-10-18 第五轮增量（CLI 脚本缺陷修复：解析 / 权限闸门 / 假成功 / 错误 UX）
+
+> 同一基线之上的追加交付，只改经典 CLI 与 `scripts/rl-*.sh` 路径（不涉及 TUI/web）。
+> 已提交到本地 `main`（未推送、未打 tag）。
+
+### 12.1 根因：CLI 入口的 `IFS=$'\n\t'` 破坏库内空白分列解析
+
+所有入口脚本统一设置 `IFS=$'\n\t'`（不含空格），但库函数里有 20 处裸 `read -r a b c` 按空格分列解析 awk/df/stat/ps/`/proc/loadavg` 输出，整行被塞进第一个变量。测试用默认 IFS，故长期未暴露。实测影响：
+
+| 路径 | 修复前 | 修复后 |
+| --- | --- | --- |
+| `get_user_quota_info`（`--get` / 用户列表 / 报表） | 恒返回 `0:0`（用量当 0） | 返回真实字节（桩验证 `12641280:20480000`） |
+| `rl-user-quota.sh --health` | 仅一条裸 ERR trap 行、无诊断、rc=1 | 7 个挂载点健康块 + 汇总 + 中文失败原因 |
+| `_display_available_data_disks` / 创建用户确认页 | df 整行塞入 total_b，其余为空 | 字段正确拆分 |
+| `_rl_mail_secret_validate_file` | 合法 0600 文件被误拒 | 通过，且不存在的文件仍拒绝 |
+| `show_cpu_info` | load1 变成整行 | 1/5/15 分钟负载正确 |
+| `host_inventory` / `snapshot_ops` / `report_core` / `resource_core` / `gpu_core` | 同类字段错位 | 均改为显式 `IFS=' '` |
+
+修复方式：每个读取空白分隔字段的 `read` 前显式 `IFS=' '`（或 `while IFS=' ' read`），不改公共 IFS 策略；`--health` 聚合改为显式分支并输出汇总。
+
+### 12.2 只读审计发现并已修复的其它缺陷
+
+| 缺陷 | 根因 | 修复 |
+| --- | --- | --- |
+| ACL 权限闸门失效（P0） | 模块在 `_um_source_module` 函数内 source，`declare -A _ACL_CACHE` 变成函数局部变量，函数返回即丢失；`set -u` 下访问报「level: 未绑定变量」，命令替换失败后空级别被当作 root | `declare -p ... \|\| declare -gA ...` 守卫式全局声明 |
+| 资源限制 runtime set/reset 假成功（P0） | `local rl_rc=$?` 写在 `if ...; then return 0; fi` 之后，取到 if 复合命令状态 0 | 移入 `else` 分支并透传真实退出码 |
+| 资源命令对不存在用户假成功 | `id -u` 输出被丢弃，`remove_resource_limits ""` 恒返回 0 | 统一 UID 解析校验，`用户不存在: X` + `RL_ERR_RUNTIME`(3) |
+| 用户列表单行配额失败整体中止 | 裸命令替换 + `set -e` + ERR trap | 放入 `if` 条件上下文，失败行显示 `-`/`读取失败`，汇总 warn，列表 rc=0 |
+| 审计查询「无结果」变内部错误；非法日期静默 | grep rc=1 经 pipefail 冒泡；无日期校验 | grep rc 分流（1=无匹配 rc=0、≥2=失败 rc=1）+ 严格 `YYYY-MM-DD`/起止顺序校验 |
+| SMB 用户列表失败伪装成「无用户」 | `\|\| return 0` 吞掉 `pdbedit -L` 失败 | 失败 `_smb_msg_err` + return 1；`show` 区分「读取失败」与「用户不存在」 |
+| `rl-snapshot.sh` 被 SMB 失败连带 | pipefail 下 `jq` 对空输入成功输出 `[]`，`\|\| printf '[]'` 再输出一次 → `--argjson` 失败 | `{ cmd \|\| true; } \| jq ...` 隔离左端状态（users/shares 两处） |
+| `run.sh` 未知参数静默进菜单、`--cli --help` 无输出 | `user_manager_handle_cli` 的 `*) return 2` 被当成「进入菜单」 | `run.sh` 参数预检：未知 `-*` → usage + rc=2；`-h/--help` 任意位置 → usage + rc=0 |
+| 无参数且非交互终端静默 rc=1 | 菜单需要 tty，`clear` 失败被 trap 吞掉 | 明确提示「当前环境没有交互式终端」+ rc=1 |
+| 预期失败追加裸 ERR trap 行 | handler 非零触发 `set -E` 继承的 trap | 7 个子命令入口统一 `rl_action_run ... \|\| exit $?`（退出码不变） |
+| help 字面 `\n`、`rl-chpasswd`/`verify_email_config` 无 `--help` | heredoc/printf 转义与缺失分支 | 真实换行；补 `--help` 早退（`verify_email_config --help` 不再写 `data/email_config.json`） |
+
+### 12.3 实测
+
+**（一）2026-10-20 复验**（本节数字由本轮在当前工作树上重跑得出，证据留存在 `test_results/2026-10-20/`）
+
+| 检查 | 结果 |
+| --- | --- |
+| `bash tests/run_regression.sh --level all` | **46 通过 / 0 失败 / 1 可选性能套件跳过**（P0 1 + P1 45；与改动前基线一致） |
+| 定向套件（逐个串行、逐套件隔离运行时目录） | quota 18/18、rl-mail 20/20、rl-privilege 20/20、resource 17/17、action-registry 29/29、user-core 40/40、audit-integration 20/20、smb-core 30/30、snapshot 25/25、scripts 38/38、tui-mainline 73/73 |
+| 新增用例 RED→GREEN | 48 条新增用例中 **36 条在改动前代码上 FAIL**（RED），改动后全部通过（GREEN）；其余 12 条是「守卫型」用例（断言既有正确行为不被本轮修复破坏），改动前后均通过 |
+| `bash -n` | 37 个改动 `.sh` 文件全部通过 |
+| ShellCheck（改动文件，`-x -S warning`） | **无新增诊断**：工作树 11 条 SC2034 与 HEAD 基线**逐条同文件同行同文案**；新增 0 条、消失 0 条 |
+| ShellCheck（CI 同款门禁，`--severity=error` 扫全部跟踪脚本） | 139 个脚本，0 失败 |
+| 真实 CLI（本机真实环境，`DATA_BASE=/mnt`） | `run.sh --help` rc=0；`run.sh --bogus` rc=2 且提示「未知参数: --bogus」；`run.sh` 无 tty rc=1 且提示「当前环境没有交互式终端」；`rl-user-quota.sh --health` rc=1、7 个挂载点块 + 「汇总: 已检查 7 个挂载点，失败 7 个」；`rl-user-list.sh` rc=0、7 行用户（失败行显示 `-`/`读取失败` + 「7 个用户的配额读取失败」汇总 warn）；`rl-user-resource.sh --remove <不存在用户>` rc=3 且提示「用户不存在」；`rl-audit-query.sh <无匹配>` rc=0 且输出「未找到匹配记录」；`rl-smb-manage.sh list` rc=1 且提示「无法读取 SMB 用户列表（pdbedit 退出码: 1）」；`rl-snapshot.sh --out <tmp> smb` rc=0，`smb.json` / `manifest.json` 均为合法 JSON（`kind=smb`） |
+
+> **订正**：本节此前记的「3 个宿主文件 SC2034」与实测不符。实测为 **11 条 SC2034，分布在 4 个文件**（`lib/host_inventory.sh` 7 条、`lib/quota_core.sh` 2 条、`lib/snapshot_ops.sh` 1 条、`scripts/rl-snapshot.sh` 1 条）。结论不变：**这 11 条与 HEAD 基线逐条一致，本轮没有引入任何新诊断**。
+
+**（二）RED 复验方法**（可复现）
+
+```bash
+# 取 HEAD 原版代码树，把工作树的新版测试文件覆盖进去
+git archive HEAD | tar -x -C test_results/2026-10-20/head-tree
+cp tests/test_*.sh test_results/2026-10-20/head-tree/tests/
+# 逐套件运行：期望新增用例 FAIL
+```
+
+> 注意：`test_scripts.sh` 的「非 TUI 项目 Shell 文件通过 bash -n」用例依赖 `git ls-files`，
+> HEAD 副本必须先 `git init && git add -A` 才是有意义的 RED（否则会因「Git 跟踪清单为空」误红）。
+
+**（三）本轮之前的原始记录**（2026-10-18）
+
+| 检查 | 结果 |
+| --- | --- |
+| `bash tests/run_regression.sh --level all` | 46 通过 / 0 失败 / 1 可选性能套件跳过 |
+| 定向套件 | quota 18/18、rl-mail 20/20、rl-privilege 20/20、resource 17/17、action-registry 29/29、user-core 40/40、audit-integration 20/20、smb-core 30/30、snapshot 25/25、scripts 38/38、tui-mainline 73/73 |
+| 真实 CLI | `run.sh --help` rc=0、`--bogus` rc=2、无 tty rc=1 有提示；`--health` 7 块+汇总；`user-list` 7 行 rc=0；`--remove` 不存在用户 rc=3；审计无匹配 rc=0「未找到匹配记录」；SMB list rc=1 明确原因；snapshot smb rc=0 |
+
+### 12.4 已知未修
+
+- `rl-smb-manage.sh show` 使用 action 约定的小写 Linux 用户名规则，本机管理账户 `T25ronglin`（大写 T）会被判非法——属既有产品规则，未改。
+- `bash run.sh --tui` 在无 tty 环境的行为未变（已有显式提示与回退逻辑）。
+

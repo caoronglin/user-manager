@@ -28,4 +28,6 @@ LIB_DIR="$rl_project_root/lib"
 source "$rl_project_root/lib/bootstrap.sh"
 um_load_profile full
 action_register_defaults_once
-rl_action_run backup.run cli "$@"
+# handler 失败（缺参等）已自行输出中文原因，
+# 这里用 || 承接避免 set -e 的 ERR trap 追加一条无信息量的裸行号提示。
+rl_action_run backup.run cli "$@" || exit $?

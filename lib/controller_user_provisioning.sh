@@ -100,7 +100,7 @@ create_or_assign_user() {
     # 查询选中磁盘剩余空间
     local sel_df sel_avail_b sel_avail_h
     sel_df=$(df -B1 "$mp" 2>/dev/null | awk 'NR==2 {print $4, $5}')
-    read -r sel_avail_b _ <<<"$sel_df"
+    IFS=' ' read -r sel_avail_b _ <<<"$sel_df"
     sel_avail_h=$(bytes_to_human "$sel_avail_b")
 
     # 检查剩余空间是否足够分配默认配额

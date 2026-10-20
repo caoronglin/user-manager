@@ -187,6 +187,70 @@ else
     test_fail "smb_list_users 输出异常: $smb_users"
 fi
 
+test_start "smb_list_users: pdbedit 读取失败时返回 1 并给出错误"
+priv_pdbedit() {
+    printf 'tdbsam_open: Failed to open/create TDB passdb\n' >&2
+    return 1
+}
+rl_smb_list_fail_out="$(smb_list_users 2>&1)"
+rl_smb_list_fail_rc=$?
+unset -f priv_pdbedit
+if ((rl_smb_list_fail_rc == 1)) && [[ "$rl_smb_list_fail_out" == *"无法读取 SMB 用户列表"* ]]; then
+    test_pass
+else
+    test_fail "读取失败与空用户列表不可区分 (rc=$rl_smb_list_fail_rc): $(printf '%s' "$rl_smb_list_fail_out" | tr '\n' ' ')"
+fi
+
+test_start "smb_list_users: pdbedit 成功但无用户时输出为空且 rc=0"
+priv_pdbedit() { return 0; }
+rl_smb_list_empty_out="$(smb_list_users 2>&1)"
+rl_smb_list_empty_rc=$?
+unset -f priv_pdbedit
+if ((rl_smb_list_empty_rc == 0)) && [[ -z "$rl_smb_list_empty_out" ]]; then
+    test_pass
+else
+    test_fail "空用户列表处理异常 (rc=$rl_smb_list_empty_rc): $(printf '%s' "$rl_smb_list_empty_out" | tr '\n' ' ')"
+fi
+
+test_start "smb_list_users: 裸 pdbedit 读取失败同样返回 1"
+cat >"$rl_smb_bin_dir/pdbedit" <<'EOS'
+#!/bin/bash
+printf 'tdbsam_open: Failed to open/create TDB passdb\n' >&2
+exit 1
+EOS
+chmod +x "$rl_smb_bin_dir/pdbedit"
+rl_smb_list_bin_out="$(smb_list_users 2>&1)"
+rl_smb_list_bin_rc=$?
+cat >"$rl_smb_bin_dir/pdbedit" <<'EOS'
+#!/bin/bash
+printf 'alice:1000:Alice\nbob:1001:Bob\n'
+EOS
+chmod +x "$rl_smb_bin_dir/pdbedit"
+if ((rl_smb_list_bin_rc == 1)) && [[ "$rl_smb_list_bin_out" == *"无法读取 SMB 用户列表"* ]]; then
+    test_pass
+else
+    test_fail "裸 pdbedit 读取失败未上报 (rc=$rl_smb_list_bin_rc)"
+fi
+
+test_start "smb_list_users: pdbedit 工具缺失时仍 warn 且返回 0"
+# 本机装有真实 /usr/bin/pdbedit，直接移走 stub 仍会被 command -v 命中，
+# 因此在子 shell 内用 command 函数桩精确模拟“工具不存在”。
+rl_smb_list_missing_out="$(
+    command() {
+        if [[ "${1:-}" == "-v" && "${2:-}" == "pdbedit" ]]; then
+            return 1
+        fi
+        builtin command "$@"
+    }
+    smb_list_users
+)" 2>&1
+rl_smb_list_missing_rc=$?
+if ((rl_smb_list_missing_rc == 0)) && [[ "$rl_smb_list_missing_out" == *"pdbedit 不可用"* ]]; then
+    test_pass
+else
+    test_fail "工具缺失时的既有约定被破坏 (rc=$rl_smb_list_missing_rc): $(printf '%s' "$rl_smb_list_missing_out" | tr '\n' ' ')"
+fi
+
 test_start "smb_user_exists 检测存在/不存在"
 if smb_user_exists alice && ! smb_user_exists charlie; then
     test_pass
@@ -200,6 +264,27 @@ if [[ "$status_output" == *"存在"* ]]; then
     test_pass
 else
     test_fail "smb_show_user_status 输出异常: $status_output"
+fi
+
+test_start "smb_show_user_status: 列表读取失败时不得误报为不存在"
+priv_pdbedit() { return 1; }
+rl_smb_status_fail_out="$(smb_show_user_status alice 2>&1)"
+rl_smb_status_fail_rc=$?
+unset -f priv_pdbedit
+if ((rl_smb_status_fail_rc == 1)) &&
+    [[ "$rl_smb_status_fail_out" == *"无法读取"* ]] &&
+    [[ "$rl_smb_status_fail_out" != *"账户不存在"* ]]; then
+    test_pass
+else
+    test_fail "读取失败被误报为用户不存在 (rc=$rl_smb_status_fail_rc): $(printf '%s' "$rl_smb_status_fail_out" | tr '\n' ' ')"
+fi
+
+test_start "smb_show_user_status 对不存在的用户输出不存在"
+status_missing="$(smb_show_user_status charlie)"
+if [[ "$status_missing" == *"不存在"* ]]; then
+    test_pass
+else
+    test_fail "smb_show_user_status 不存在用户输出异常: $status_missing"
 fi
 
 test_start "smb_delete_user 调用 smbpasswd -x"

@@ -694,6 +694,92 @@ else
     test_fail "get_managed_usernames 返回非零"
 fi
 
+# ------------------------------------------------------------
+# 托管用户列表：单用户配额读取失败必须逐用户隔离
+# ------------------------------------------------------------
+
+# 上方测试用 unset -f 清掉了 draw_header 等 UI 辅助函数，这里重新加载
+# （lock_core.sh 的 readonly 变量在二次加载时会向 stderr 报只读提示，属预期噪声）
+source "$PROJECT_ROOT/lib/common.sh" 2>/dev/null
+source "$PROJECT_ROOT/lib/controller_user_listing.sh"
+
+test_start "list_managed_users: 单用户配额读取失败时其余用户仍完整显示"
+rl_list_out="$(
+    set -Eeuo pipefail
+    trap 'printf "错误: 行 %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+    get_managed_usernames() { printf '%s\n' rl_alice rl_bravo rl_carol rl_dave; }
+    get_user_home() { printf '/mnt/data02/rl_listing/%s\n' "$1"; }
+    get_user_mountpoint() { printf '/mnt/data02\n'; }
+    get_user_quota_info() {
+        if [[ "$1" == "rl_bravo" ]]; then
+            printf '无法读取挂载点 /mnt/data02 的配额报告\n' >&2
+            return 1
+        fi
+        printf '10737418240:53687091200\n'
+        return 0
+    }
+    list_managed_users
+)" 2>&1
+rl_list_rc=$?
+
+if ((rl_list_rc == 0)) &&
+    [[ "$rl_list_out" == *"rl_alice"* ]] &&
+    [[ "$rl_list_out" == *"rl_bravo"* ]] &&
+    [[ "$rl_list_out" == *"rl_carol"* ]] &&
+    [[ "$rl_list_out" == *"rl_dave"* ]] &&
+    [[ "$rl_list_out" != *"错误: 行"* ]]; then
+    test_pass
+else
+    test_fail "单用户配额失败导致列表中止 (rc=$rl_list_rc): $(printf '%s' "$rl_list_out" | tail -n 6 | tr '\n' ' ')"
+fi
+
+test_start "list_managed_users: 配额读取失败行显示 -/读取失败并给出汇总 warn"
+if [[ "$rl_list_out" == *"读取失败"* ]] &&
+    [[ "$rl_list_out" == *"1 个用户的配额读取失败"* ]]; then
+    test_pass
+else
+    test_fail "缺少失败行标记或汇总 warn: $(printf '%s' "$rl_list_out" | tail -n 4 | tr '\n' ' ')"
+fi
+
+test_start "list_managed_users: 全部配额读取成功时不输出失败汇总"
+rl_list_ok_out="$(
+    set -Eeuo pipefail
+    trap 'printf "错误: 行 %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+    get_managed_usernames() { printf '%s\n' rl_alice rl_carol; }
+    get_user_home() { printf '/mnt/data02/rl_listing/%s\n' "$1"; }
+    get_user_mountpoint() { printf '/mnt/data02\n'; }
+    get_user_quota_info() {
+        printf '10737418240:53687091200\n'
+        return 0
+    }
+    list_managed_users
+)" 2>&1
+rl_list_ok_rc=$?
+
+if ((rl_list_ok_rc == 0)) &&
+    [[ "$rl_list_ok_out" != *"读取失败"* ]] &&
+    [[ "$rl_list_ok_out" == *"rl_alice"* ]] &&
+    [[ "$rl_list_ok_out" == *"rl_carol"* ]]; then
+    test_pass
+else
+    test_fail "正常列表被误报为失败 (rc=$rl_list_ok_rc)"
+fi
+
+test_start "list_managed_users: 无托管用户仍走全局提示且返回 0"
+rl_list_empty_out="$(
+    set -Eeuo pipefail
+    trap 'printf "错误: 行 %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+    get_managed_usernames() { return 0; }
+    list_managed_users
+)" 2>&1
+rl_list_empty_rc=$?
+
+if ((rl_list_empty_rc == 0)) && [[ "$rl_list_empty_out" == *"当前无任何托管用户"* ]]; then
+    test_pass
+else
+    test_fail "无托管用户提示被破坏 (rc=$rl_list_empty_rc)"
+fi
+
 # ============================================================
 # 测试结束
 # ============================================================

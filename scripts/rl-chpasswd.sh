@@ -15,6 +15,24 @@ export LC_ALL=C LANG=C
 # 后续所有外部命令（env/chpasswd）均在固定 PATH 下解析为绝对路径。
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 
+rl_usage() {
+    cat <<'EOF'
+用法: rl-chpasswd <username>
+  -h, --help  显示此帮助
+
+密码从 stdin 读取（单行），不得作为命令行参数传入，避免明文出现在 ps/审计日志：
+  printf '%s\n' "$password" | rl-chpasswd <username>
+EOF
+}
+
+# --help 早退：放在 chpasswd 路径解析与用户名校验之前，保证任何环境下都可打印用法。
+case "${1:-}" in
+-h | --help)
+    rl_usage
+    exit 0
+    ;;
+esac
+
 # 在脚本启动时解析 env / chpasswd 绝对路径（仅一次），并校验为绝对路径；
 # 解析基于已固定的安全 PATH，杜绝经不可信 PATH 间接执行或传给 chpasswd。
 rl_env_bin="$(command -v env || true)"
@@ -24,15 +42,10 @@ if [[ "$rl_env_bin" != /* || "$rl_chpasswd_bin" != /* ]]; then
     exit 1
 fi
 
-rl_usage() {
-    echo "用法: rl-chpasswd <username>" >&2
-    echo "密码从 stdin 读取: printf '%s\\n' \"\$password\" | rl-chpasswd <username>" >&2
-}
-
 # 仅接受 1 个参数（用户名）；密码不得作为参数传入
 if [[ $# -ne 1 ]]; then
     echo "rl-chpasswd: 仅接受 1 个参数（用户名），密码必须从 stdin 提供" >&2
-    rl_usage
+    rl_usage >&2
     exit 1
 fi
 

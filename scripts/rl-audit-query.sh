@@ -29,4 +29,6 @@ LIB_DIR="$rl_project_root/lib"
 source "$rl_project_root/lib/bootstrap.sh"
 um_load_profile minimal
 action_register_defaults_once
-rl_action_run audit.query cli "$@"
+# handler 失败（参数非预期等）已由内部逻辑给出诊断，
+# 这里用 || 承接避免 set -e 的 ERR trap 追加一条无信息量的裸行号提示。
+rl_action_run audit.query cli "$@" || exit $?

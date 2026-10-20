@@ -77,7 +77,7 @@ _host_inventory_parent_chain_is_safe() {
     local path="$1" parent owner mode mode_value
     parent="$(cd -- "$(dirname -- "$path")" 2>/dev/null && pwd -P)" || return 1
     while [[ -n "$parent" ]]; do
-        read -r owner mode < <(stat -Lc '%u %a' -- "$parent" 2>/dev/null) || return 1
+        IFS=' ' read -r owner mode < <(stat -Lc '%u %a' -- "$parent" 2>/dev/null) || return 1
         # 清单文件本身必须由当前用户或 root 拥有；父级可能跨越只读/受管挂载根。
         # 对此类祖先仍严格拒绝任何组/其他可写权限或不安全 ACL。
         [[ "$mode" =~ ^[0-7]{3,4}$ ]] || return 1
@@ -112,7 +112,7 @@ _host_inventory_validate_trusted_fd() {
         _host_inventory_error "无法解析已打开文件"
         return 1
     }
-    read -r owner mode size file_type < <(stat -Lc '%u %a %s %F' -- "/proc/$BASHPID/fd/$fd" 2>/dev/null) || {
+    IFS=' ' read -r owner mode size file_type < <(stat -Lc '%u %a %s %F' -- "/proc/$BASHPID/fd/$fd" 2>/dev/null) || {
         _host_inventory_error "无法读取文件元数据"
         return 1
     }

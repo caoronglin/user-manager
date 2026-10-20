@@ -7,6 +7,22 @@ IFS=$'\n\t'
 # ERR trap：严格模式错误报告（行号 + 失败命令 + 退出码）
 trap 'echo "错误: 行 $LINENO: $BASH_COMMAND (exit $?)" >&2' ERR
 
+# 参数处理：--help 必须在 SCRIPT_DIR 解析、lib source 与任何写盘动作之前早退。
+# 否则 `verify_email_config.sh --help` 会真的跑校验并新建/改写 data/email_config.json。
+case "${1:-}" in
+-h | --help)
+    cat <<'EOF'
+用法: verify_email_config.sh
+
+不带参数时校验邮箱（SMTP）配置，并可交互输入一个测试邮箱地址发送测试邮件。
+
+选项:
+  -h, --help  显示此帮助（不会创建或修改 data/email_config.json）
+EOF
+    exit 0
+    ;;
+esac
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$SCRIPT_DIR/lib/common.sh"
 source "$SCRIPT_DIR/lib/config.sh"

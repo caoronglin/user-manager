@@ -60,20 +60,20 @@ _rl_mail_secret_ensure_private_dir() {
         mkdir -p -- "$dir" 2>/dev/null || return 1
     fi
     [[ -d "$dir" && ! -L "$dir" ]] || return 1
-    read -r owner mode file_type < <(stat -c '%u %a %F' -- "$dir" 2>/dev/null) || return 1
+    IFS=' ' read -r owner mode file_type < <(stat -c '%u %a %F' -- "$dir" 2>/dev/null) || return 1
     [[ "$owner" == "${EUID:-$(id -u)}" && "$file_type" == directory ]] || return 1
     chmod 700 -- "$dir" 2>/dev/null || return 1
-    read -r owner mode file_type < <(stat -c '%u %a %F' -- "$dir" 2>/dev/null) || return 1
+    IFS=' ' read -r owner mode file_type < <(stat -c '%u %a %F' -- "$dir" 2>/dev/null) || return 1
     [[ "$owner" == "${EUID:-$(id -u)}" && "$mode" == 700 && "$file_type" == directory ]]
 }
 
 _rl_mail_secret_validate_file() {
     local path="$1" owner mode links file_type
     [[ -f "$path" && ! -L "$path" ]] || return 1
-    read -r owner mode links file_type < <(stat -c '%u %a %h %F' -- "$path" 2>/dev/null) || return 1
+    IFS=' ' read -r owner mode links file_type < <(stat -c '%u %a %h %F' -- "$path" 2>/dev/null) || return 1
     [[ "$owner" == "${EUID:-$(id -u)}" && "$links" == 1 && "$file_type" == 'regular file' ]] || return 1
     chmod 600 -- "$path" 2>/dev/null || return 1
-    read -r owner mode links file_type < <(stat -c '%u %a %h %F' -- "$path" 2>/dev/null) || return 1
+    IFS=' ' read -r owner mode links file_type < <(stat -c '%u %a %h %F' -- "$path" 2>/dev/null) || return 1
     [[ "$owner" == "${EUID:-$(id -u)}" && "$mode" == 600 && "$links" == 1 && "$file_type" == 'regular file' ]]
 }
 

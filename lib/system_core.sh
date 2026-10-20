@@ -620,7 +620,7 @@ show_cpu_info() {
 
         # 获取负载
         local load1 load5 load15
-        read -r load1 load5 load15 _ </proc/loadavg
+        IFS=' ' read -r load1 load5 load15 _ </proc/loadavg
         draw_info_card "系统负载:" "1min:${load1} 5min:${load5} 15min:${load15}" "$C_RESET"
 
         echo ""

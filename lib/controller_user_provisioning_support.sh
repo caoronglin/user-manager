@@ -23,7 +23,7 @@ _display_available_data_disks() {
 
         local df_out total_b used_b avail_b pct_used
         df_out=$(df -B1 "$mp_iter" 2>/dev/null | awk 'NR==2 {print $2, $3, $4, $5}')
-        read -r total_b used_b avail_b pct_used <<<"$df_out"
+        IFS=' ' read -r total_b used_b avail_b pct_used <<<"$df_out"
         pct_used=${pct_used%%%}
         [[ "$pct_used" =~ ^[0-9]+$ ]] || pct_used=0
 

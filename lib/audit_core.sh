@@ -559,23 +559,55 @@ audit_cleanup_old_logs() {
 # 日志查询功能
 # ============================================================
 
+# 校验单个日期：必须是脚本声明的 YYYY-MM-DD，且为真实存在的日历日期。
+# 日期比较依赖字典序，因此格式必须严格固定。
+audit_query_valid_date() {
+    local value="$1"
+    [[ "$value" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
+    date -d "$value" '+%Y-%m-%d' >/dev/null 2>&1
+}
+
+# audit_query 的参数错误（脚本声明格式之外的输入）
+_audit_query_param_error() {
+    local detail="$1"
+    if declare -F msg_err_ctx &>/dev/null; then
+        msg_err_ctx "audit_query" "$detail"
+    elif declare -F msg_err &>/dev/null; then
+        msg_err "$detail"
+    else
+        printf '✗ %s\n' "$detail" >&2
+    fi
+}
+
+# audit_query 的日志读取/查询失败（区别于“确实没有匹配记录”）
+_audit_query_read_error() {
+    local detail="$1"
+    if declare -F msg_err_ctx &>/dev/null; then
+        msg_err_ctx "audit_query" "$detail"
+    elif declare -F msg_err &>/dev/null; then
+        msg_err "$detail"
+    else
+        printf '✗ %s\n' "$detail" >&2
+    fi
+}
+
 # 查询审计日志
 # 参数：$1=操作类型(可选), $2=用户(可选), $3=日期范围(可选，格式: YYYY-MM-DD 或 YYYY-MM-DD:YYYY-MM-DD)
+# 返回：0=查询成功（无匹配时输出“未找到匹配记录”）；1=读取/查询失败；$RL_ERR_PARAM=日期参数非法
 audit_query() {
     local op_type="${1:-}"
     local user="${2:-}"
     local date_range="${3:-}"
+    local audit_param_rc="${RL_ERR_PARAM:-1}"
 
-    # 检查日志文件是否存在
-    if [[ ! -f "$AUDIT_LOG_FILE" ]]; then
-        echo "审计日志文件不存在"
-        return 1
-    fi
-
-    # 解析日期范围
+    # 参数校验先于任何 I/O：非法日期不应读取日志文件。
     local date_start="" date_end=""
     if [[ -n "$date_range" ]]; then
         if [[ "$date_range" == *:* ]]; then
+            if [[ "$date_range" == *:*:* ]]; then
+                _audit_query_param_error "日期范围格式非法（期望 YYYY-MM-DD 或 YYYY-MM-DD:YYYY-MM-DD）: ${date_range}"
+                return "$audit_param_rc"
+            fi
             date_start="${date_range%%:*}"
             date_end="${date_range##*:}"
         else
@@ -583,10 +615,28 @@ audit_query() {
             date_start="$date_range"
             date_end="$date_range"
         fi
+
+        if ! audit_query_valid_date "$date_start" || ! audit_query_valid_date "$date_end"; then
+            _audit_query_param_error "日期格式非法（期望 YYYY-MM-DD）: ${date_range}"
+            return "$audit_param_rc"
+        fi
+
+        if [[ "$date_start" > "$date_end" ]]; then
+            _audit_query_param_error "日期范围起始晚于结束: ${date_start} > ${date_end}"
+            return "$audit_param_rc"
+        fi
     fi
 
-    # 构建查询条件
+    # 检查日志文件是否存在
+    if [[ ! -f "$AUDIT_LOG_FILE" ]]; then
+        printf '审计日志文件不存在\n'
+        return 1
+    fi
+
+    # 第一步：按操作类型和用户过滤
     local conditions=()
+    local filtered=""
+    local filter_rc=0
 
     if [[ -n "$op_type" ]]; then
         conditions+=("$op_type")
@@ -596,32 +646,57 @@ audit_query() {
         conditions+=("$user")
     fi
 
-    # 第一步：按操作类型和用户过滤
-    {
-        if [[ ${#conditions[@]} -gt 0 ]]; then
-            local pattern
-            pattern=$(
-                IFS='|'
-                echo "${conditions[*]}"
-            )
-            grep -E "$pattern" "$AUDIT_LOG_FILE"
-        else
-            cat "$AUDIT_LOG_FILE"
-        fi
-    } | {
-        # 第二步：日期过滤
-        if [[ -n "$date_start" && -n "$date_end" ]]; then
-            while IFS='|' read -r ts rest; do
-                local log_date="${ts%% *}"
-                if [[ ! "$log_date" < "$date_start" && ! "$log_date" > "$date_end" ]]; then
-                    echo "${ts}|${rest}"
-                fi
-            done
-        else
-            cat
-        fi
-    } | tail -n 100
+    if [[ ${#conditions[@]} -gt 0 ]]; then
+        local pattern
+        pattern=$(
+            IFS='|'
+            echo "${conditions[*]}"
+        )
+        # grep 的 1=无匹配（正常结果），≥2=查询失败；必须区分，
+        # 否则 pipefail 会把“无结果”伪装成内部错误。
+        filtered=$(grep -E "$pattern" -- "$AUDIT_LOG_FILE") || filter_rc=$?
+        case "$filter_rc" in
+        0) ;;
+        1)
+            printf '未找到匹配记录\n'
+            return 0
+            ;;
+        *)
+            _audit_query_read_error "查询审计日志失败（grep 退出码 ${filter_rc}）: ${AUDIT_LOG_FILE}"
+            return 1
+            ;;
+        esac
+    else
+        filtered=$(cat -- "$AUDIT_LOG_FILE") || {
+            _audit_query_read_error "读取审计日志失败: ${AUDIT_LOG_FILE}"
+            return 1
+        }
+    fi
 
+    # 第二步：日期过滤 + 只保留最近 100 条（用滑动窗口，避免整份日志驻留内存）
+    local line log_date
+    local -a window=()
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        if [[ -n "$date_start" && -n "$date_end" ]]; then
+            log_date="${line%% *}"
+            if [[ ! "$log_date" < "$date_start" && ! "$log_date" > "$date_end" ]]; then
+                window+=("$line")
+            fi
+        else
+            window+=("$line")
+        fi
+        if ((${#window[@]} > 100)); then
+            window=("${window[@]:1}")
+        fi
+    done <<<"$filtered"
+
+    if ((${#window[@]} == 0)); then
+        printf '未找到匹配记录\n'
+        return 0
+    fi
+
+    printf '%s\n' "${window[@]}"
     return 0
 }
 

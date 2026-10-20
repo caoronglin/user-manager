@@ -212,7 +212,7 @@ gpu_snapshot_kv() {
             process_memory="$(_gpu_trim "$process_memory")"
             process_name="$(_gpu_trim "$process_name")"
             [[ "$pid" =~ ^[0-9]+$ ]] || continue
-            read -r process_short _ <<<"$process_name"
+            IFS=' ' read -r process_short _ <<<"$process_name"
             process_user="$(ps -o user= -p "$pid" 2>/dev/null || true)"
             process_user="$(_gpu_trim "$process_user")"
             [[ -n "$process_user" ]] || process_user='unknown'

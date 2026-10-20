@@ -219,7 +219,7 @@ _snapshot_ops_apt_section() {
     # disables package actions. Network acquisition/update commands are never run.
     if _snapshot_ops_capture 12 65536 apt_output apt-get --simulate --quiet=2 \
         -o Debug::NoLocking=1 --no-remove upgrade; then
-        read -r total security < <(printf '%s\n' "$apt_output" | awk '
+        IFS=' ' read -r total security < <(printf '%s\n' "$apt_output" | awk '
             /^Inst / { all++; if (tolower($0) ~ /security/) secure++ }
             END { printf "%d %d\n", all+0, secure+0 }
         ')
@@ -263,7 +263,7 @@ _snapshot_ops_apparmor_section() {
 
     if command -v aa-status >/dev/null 2>&1; then
         if _snapshot_ops_capture 3 4096 output aa-status; then
-            read -r profiles enforce complain unconfined < <(printf '%s\n' "$output" | awk '
+            IFS=' ' read -r profiles enforce complain unconfined < <(printf '%s\n' "$output" | awk '
                 /^[0-9]+ profiles are loaded\./ { p=$1 }
                 /^[0-9]+ profiles are in enforce mode\./ { e=$1 }
                 /^[0-9]+ profiles are in complain mode\./ { c=$1 }

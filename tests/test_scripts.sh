@@ -163,4 +163,160 @@ if [[ -z "$remote_syntax_failure" ]]; then
     test_pass
 else test_fail "远程基础文件语法失败或缺失: $remote_syntax_failure"; fi
 
+# ============================================================
+# run.sh / user_manager.sh 参数契约（未知参数不得静默进入菜单）
+# ============================================================
+
+test_start "run.sh 未知参数打印用法并以 2 退出"
+rl_run_unknown_out="$(mktemp)"
+rl_run_unknown_err="$(mktemp)"
+rl_run_unknown_rc=0
+bash "$PROJECT_ROOT/run.sh" --bogus </dev/null >"$rl_run_unknown_out" 2>"$rl_run_unknown_err" || rl_run_unknown_rc=$?
+rl_run_unknown_out_text="$(<"$rl_run_unknown_out")"
+rl_run_unknown_err_text="$(<"$rl_run_unknown_err")"
+rm -f -- "$rl_run_unknown_out" "$rl_run_unknown_err"
+if ((rl_run_unknown_rc == 2)) && [[ "$rl_run_unknown_err_text" == *"用法"* ]]; then
+    test_pass
+else
+    test_fail "run.sh --bogus 期望 rc=2 且 stderr 含用法，实际 rc=$rl_run_unknown_rc stdout=[$rl_run_unknown_out_text] stderr=[$rl_run_unknown_err_text]"
+fi
+
+test_start "run.sh 模式参数后的未知参数同样以 2 退出"
+rl_run_mode_unknown_rc=0
+rl_run_mode_unknown_err="$(bash "$PROJECT_ROOT/run.sh" --cli --bogus </dev/null 2>&1 >/dev/null)" || rl_run_mode_unknown_rc=$?
+if ((rl_run_mode_unknown_rc == 2)) && [[ "$rl_run_mode_unknown_err" == *"用法"* ]]; then
+    test_pass
+else
+    test_fail "run.sh --cli --bogus 期望 rc=2 且 stderr 含用法，实际 rc=$rl_run_mode_unknown_rc stderr=[$rl_run_mode_unknown_err]"
+fi
+
+test_start "run.sh --cli --help 打印用法到 stdout 并以 0 退出"
+rl_run_cli_help_out="$(mktemp)"
+rl_run_cli_help_rc=0
+bash "$PROJECT_ROOT/run.sh" --cli --help </dev/null >"$rl_run_cli_help_out" 2>/dev/null || rl_run_cli_help_rc=$?
+rl_run_cli_help_text="$(<"$rl_run_cli_help_out")"
+rm -f -- "$rl_run_cli_help_out"
+if ((rl_run_cli_help_rc == 0)) && [[ "$rl_run_cli_help_text" == *"用法"* ]]; then
+    test_pass
+else
+    test_fail "run.sh --cli --help 期望 rc=0 且 stdout 含用法，实际 rc=$rl_run_cli_help_rc stdout=[$rl_run_cli_help_text]"
+fi
+
+test_start "run.sh --tui --help 只打印用法，不启动 TUI"
+rl_run_tui_help_out="$(mktemp)"
+rl_run_tui_help_err="$(mktemp)"
+rl_run_tui_help_rc=0
+TERM=dumb timeout 5 bash "$PROJECT_ROOT/run.sh" --tui --help </dev/null >"$rl_run_tui_help_out" 2>"$rl_run_tui_help_err" || rl_run_tui_help_rc=$?
+rl_run_tui_help_out_text="$(<"$rl_run_tui_help_out")"
+rl_run_tui_help_err_text="$(<"$rl_run_tui_help_err")"
+rm -f -- "$rl_run_tui_help_out" "$rl_run_tui_help_err"
+if ((rl_run_tui_help_rc == 0)) && [[ "$rl_run_tui_help_out_text" == *"用法"* ]] &&
+    [[ "$rl_run_tui_help_out_text$rl_run_tui_help_err_text" != *"无法回退到经典 CLI"* ]]; then
+    test_pass
+else
+    test_fail "run.sh --tui --help 期望 rc=0 且不启动 TUI，实际 rc=$rl_run_tui_help_rc stdout=[$rl_run_tui_help_out_text] stderr=[$rl_run_tui_help_err_text]"
+fi
+
+test_start "run.sh --help 保持 rc=0 且 stdout 含用法"
+rl_run_help_rc=0
+rl_run_help_out="$(bash "$PROJECT_ROOT/run.sh" --help </dev/null 2>/dev/null)" || rl_run_help_rc=$?
+if ((rl_run_help_rc == 0)) && [[ "$rl_run_help_out" == *"用法"* ]]; then
+    test_pass
+else
+    test_fail "run.sh --help 期望 rc=0 且 stdout 含用法，实际 rc=$rl_run_help_rc stdout=[$rl_run_help_out]"
+fi
+
+test_start "run.sh 保留 user_manager.sh 既有 CLI 参数透传"
+rl_run_stub_dir="$(mktemp -d)"
+rl_run_stub_status=1
+if mkdir -p "$rl_run_stub_dir/bin"; then
+    cat >"$rl_run_stub_dir/bin/bash" <<'RL_RUN_STUB'
+#!/bin/bash
+printf '%s\n' "$@" >"$RUN_SH_CAPTURE_FILE"
+RL_RUN_STUB
+    chmod 700 "$rl_run_stub_dir/bin/bash"
+    rl_run_capture="$rl_run_stub_dir/cli.args"
+    if RUN_SH_CAPTURE_FILE="$rl_run_capture" PATH="$rl_run_stub_dir/bin:$PATH" \
+        /bin/bash "$PROJECT_ROOT/run.sh" --cli --weekly-report &&
+        [[ "$(<"$rl_run_capture")" == $'user_manager.sh\n--weekly-report' ]]; then
+        rl_run_stub_status=0
+    fi
+fi
+rm -rf -- "$rl_run_stub_dir"
+if ((rl_run_stub_status == 0)); then
+    test_pass
+else
+    test_fail "run.sh --cli --weekly-report 未透传给 user_manager.sh"
+fi
+
+test_start "user_manager.sh 未知参数给出明确错误而非静默失败"
+rl_um_unknown_rc=0
+rl_um_unknown_err="$(bash "$PROJECT_ROOT/user_manager.sh" --bogus </dev/null 2>&1 >/dev/null)" || rl_um_unknown_rc=$?
+if ((rl_um_unknown_rc != 0)) && [[ "$rl_um_unknown_err" == *"未知参数"* ]]; then
+    test_pass
+else
+    test_fail "user_manager.sh --bogus 期望非零退出且提示未知参数，实际 rc=$rl_um_unknown_rc stderr=[$rl_um_unknown_err]"
+fi
+
+test_start "user_manager.sh --help 打印用法并以 0 退出"
+rl_um_help_rc=0
+rl_um_help_out="$(bash "$PROJECT_ROOT/user_manager.sh" --help </dev/null 2>/dev/null)" || rl_um_help_rc=$?
+if ((rl_um_help_rc == 0)) && [[ "$rl_um_help_out" == *"用法"* ]]; then
+    test_pass
+else
+    test_fail "user_manager.sh --help 期望 rc=0 且 stdout 含用法，实际 rc=$rl_um_help_rc stdout=[$rl_um_help_out]"
+fi
+
+# ============================================================
+# 缺参路径不应追加 ERR trap 的裸内部行号
+# ============================================================
+for rl_noise_script in rl-user-resource rl-user-create rl-backup-run rl-mail-test rl-user-quota; do
+    test_start "scripts/$rl_noise_script.sh 缺参时 stderr 无 ERR trap 裸行"
+    rl_noise_rc=0
+    rl_noise_err="$(bash "$PROJECT_ROOT/scripts/$rl_noise_script.sh" </dev/null 2>&1 >/dev/null)" || rl_noise_rc=$?
+    if ((rl_noise_rc != 0)) && [[ "$rl_noise_err" != *"错误: 行 "* ]]; then
+        test_pass
+    else
+        test_fail "$rl_noise_script.sh 缺参: rc=$rl_noise_rc stderr=[$rl_noise_err]"
+    fi
+done
+
+# ============================================================
+# help 文本与入口
+# ============================================================
+for rl_help_script in rl-user-quota rl-user-resource rl-chpasswd verify_email_config; do
+    test_start "scripts/$rl_help_script.sh --help 输出正常（无字面 \\n 换行）且 rc=0"
+    rl_help_rc=0
+    rl_help_out="$(bash "$PROJECT_ROOT/scripts/$rl_help_script.sh" --help </dev/null 2>/dev/null)" || rl_help_rc=$?
+    if ((rl_help_rc == 0)) && [[ "$rl_help_out" == *"用法"* ]] &&
+        [[ "$rl_help_out" != *'\n用法'* ]]; then
+        test_pass
+    else
+        test_fail "$rl_help_script.sh --help 异常: rc=$rl_help_rc stdout=[$rl_help_out]"
+    fi
+done
+
+# ============================================================
+# 无参数 + 非交互终端：必须给出明确提示，不能静默 rc=1
+# ============================================================
+test_start "run.sh 无参数且无交互终端时给出明确提示"
+rl_run_notty_rc=0
+rl_run_notty_err="$(bash "$PROJECT_ROOT/run.sh" </dev/null 2>&1 >/dev/null)" || rl_run_notty_rc=$?
+if ((rl_run_notty_rc != 0)) && [[ "$rl_run_notty_err" == *"交互式终端"* ]] &&
+    [[ "$rl_run_notty_err" != *"错误: 行 "* ]]; then
+    test_pass
+else
+    test_fail "run.sh 无参数非交互场景静默失败: rc=$rl_run_notty_rc stderr=[$rl_run_notty_err]"
+fi
+
+test_start "user_manager.sh 无参数且无交互终端时给出明确提示"
+rl_um_notty_rc=0
+rl_um_notty_err="$(bash "$PROJECT_ROOT/user_manager.sh" </dev/null 2>&1 >/dev/null)" || rl_um_notty_rc=$?
+if ((rl_um_notty_rc != 0)) && [[ "$rl_um_notty_err" == *"交互式终端"* ]] &&
+    [[ "$rl_um_notty_err" != *"错误: 行 "* ]]; then
+    test_pass
+else
+    test_fail "user_manager.sh 无参数非交互场景静默失败: rc=$rl_um_notty_rc stderr=[$rl_um_notty_err]"
+fi
+
 test_suite_end
