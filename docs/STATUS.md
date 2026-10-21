@@ -782,3 +782,43 @@ cp tests/test_*.sh test_results/2026-10-20/head-tree/tests/
 - `rl-smb-manage.sh show` 使用 action 约定的小写 Linux 用户名规则，本机管理账户 `T25ronglin`（大写 T）会被判非法——属既有产品规则，未改。
 - `bash run.sh --tui` 在无 tty 环境的行为未变（已有显式提示与回退逻辑）。
 
+---
+
+## 13. 2026-10-21 第六轮增量（Conda/Mamba 镜像源切换到教育网联合镜像站）
+
+> 同一基线之上的追加交付，只改 Miniforge/Mamba 镜像源的解析与 `.condarc` 生成路径。
+> 已提交到本地 `main`（未推送、未打 tag）。
+
+### 13.1 变更
+
+| 项 | 变更前 | 变更后 |
+| --- | --- | --- |
+| `.condarc` 默认频道镜像 | `https://mirrors.ustc.edu.cn/anaconda/...`（6 处硬编码域名） | `https://mirrors.cernet.edu.cn/anaconda/...` |
+| 镜像源来源 | 6 处硬编码，换源需逐处改 | 单一基址变量 `CONDA_MIRROR_BASE`，可用 `USER_MANAGER_CONDA_MIRROR` 覆盖 |
+| 覆盖值校验 | 无 | 必须为 `https://` 绝对地址且只含 URL 安全字符；非法值**告警并回退默认**（与既有 `_um_config_uint` 同一口径） |
+| 结尾斜杠 | — | 规范化去掉，避免拼出 `.../anaconda//cloud` 双斜杠路径 |
+
+**镜像可用性实测（2026-10-21）**：`https://mirrors.cernet.edu.cn/anaconda/...` 全部 302 跳转到教育网镜像站后端
+（`chinanet.mirrors.ustc.edu.cn` / `cmcc.mirrors.ustc.edu.cn`），路径结构与原 USTC 源一致：
+
+| 路径 | 跳转后终态 |
+| --- | --- |
+| `/anaconda/cloud/conda-forge/noarch/repodata.json` | HTTP 200 |
+| `/anaconda/cloud/bioconda/noarch/repodata.json` | HTTP 200 |
+| `/anaconda/pkgs/main/linux-64/repodata.json` | HTTP 200 |
+
+因此 `default_channels` / `custom_channels` 只需换基址，无需改路径结构。
+
+### 13.2 实测
+
+| 检查 | 结果 |
+| --- | --- |
+| 新增套件 `tests/test_miniforge_core.sh` | **10/10 通过**；对改动前代码 **9/10 为 RED**（仅「频道声明保持不变」这条守卫用例两态都通过） |
+| `bash tests/run_regression.sh --level all` | **47 通过 / 0 失败 / 1 可选性能套件跳过**（P1 由 45 增至 46 套件：新增 `test_miniforge_core.sh`） |
+| `bash -n` | 改动与新增的 4 个 `.sh` 文件全部通过 |
+| ShellCheck（改动 + 新增文件，`-x -S warning`） | **0 诊断** |
+| ShellCheck（CI 同款 `--severity=error` 扫全部跟踪脚本） | 140 个脚本，0 失败 |
+
+> 计数口径变化说明：§12.3 的「46 通过」是本轮提交时的基线；本轮新增 1 个 P1 套件后全量回归变为 **47 通过 / 0 失败 / 1 跳过**。
+
+

@@ -30,6 +30,7 @@ P1_SCRIPTS=(
     test_lifecycle_state_contract.sh
     test_logs_core.sh
     test_logs_presenter.sh
+    test_miniforge_core.sh
     test_network_stack_core.sh
     test_password_change_smb.sh
     test_proc_manager.sh

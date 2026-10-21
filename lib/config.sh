@@ -62,6 +62,24 @@ _um_config_uint() {
     printf '%s' "$value"
 }
 
+# 校验镜像源基址：必须是 https:// 绝对地址，且只含 URL 安全字符。
+# 非法覆盖值回退默认值，避免把 .condarc 写成不可用或被劫持的源。
+_um_config_https_base() {
+    local name="$1" value="$2" default="$3"
+    local LC_ALL=C
+    # RFC 3986 允许字符的补集（引号、反斜杠、空白等一律拒绝）
+    local disallowed='[^A-Za-z0-9._~:/?#@!$&()*+,;=%-]'
+
+    if [[ "$value" != https://* ]] || [[ "$value" =~ $disallowed ]]; then
+        printf '配置 %s 无效；应为 https:// 开头的镜像地址，使用默认值 %s\n' \
+            "$name" "$default" >&2
+        value="$default"
+    fi
+    # 去掉结尾斜杠，调用方统一用 "${BASE}/path" 拼接，避免出现双斜杠
+    value="${value%/}"
+    printf '%s' "$value"
+}
+
 DATA_BASE="${USER_MANAGER_DATA_BASE:-/mnt}"
 BACKUP_ROOT="${USER_MANAGER_BACKUP_ROOT:-/mnt/backup/rsnapshot}"
 MANUAL_BACKUP="${USER_MANAGER_MANUAL_BACKUP:-$BACKUP_ROOT/manual}"
@@ -108,6 +126,8 @@ PASSWORD_ROTATE_INTERVAL_DAYS="$(_um_config_uint USER_MANAGER_PASSWORD_ROTATE_IN
 MINIFORGE_INSTALLER="${USER_MANAGER_MINIFORGE_INSTALLER:-$SCRIPT_DIR/Miniforge.sh}"
 MINIFORGE_DEFAULT_PATH="${USER_MANAGER_MINIFORGE_DEFAULT_PATH:-.miniforge}"
 CONDARC_TEMPLATE="${USER_MANAGER_CONDARC_TEMPLATE:-$DATA_DIR/condarc.template}"
+# Conda/Mamba 镜像源基址（默认教育网联合镜像站，可用 USER_MANAGER_CONDA_MIRROR 覆盖）
+CONDA_MIRROR_BASE="$(_um_config_https_base USER_MANAGER_CONDA_MIRROR "${USER_MANAGER_CONDA_MIRROR:-https://mirrors.cernet.edu.cn/anaconda}" "https://mirrors.cernet.edu.cn/anaconda")"
 
 # === 初始化目录结构 ===
 init_directories() {

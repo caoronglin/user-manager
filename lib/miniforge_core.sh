@@ -172,21 +172,25 @@ configure_condarc_for_user() {
         msg_warn "配置模板不存在: $CONDARC_TEMPLATE"
         msg_info "使用默认配置..."
 
+        # 镜像源基址：默认教育网联合镜像站，可由 USER_MANAGER_CONDA_MIRROR 覆盖。
+        # 统一在这里拼接，避免各处硬编码域名导致换源时漏改。
+        local mirror="${CONDA_MIRROR_BASE:-https://mirrors.cernet.edu.cn/anaconda}"
+
         # 创建默认配置
-        cat >"$condarc_path" <<'EOF'
+        cat >"$condarc_path" <<EOF
 channels:
   - defaults
   - conda-forge
   - bioconda
 show_channel_urls: true
 default_channels:
-  - https://mirrors.ustc.edu.cn/anaconda/pkgs/main
-  - https://mirrors.ustc.edu.cn/anaconda/pkgs/r
-  - https://mirrors.ustc.edu.cn/anaconda/pkgs/msys2
+  - ${mirror}/pkgs/main
+  - ${mirror}/pkgs/r
+  - ${mirror}/pkgs/msys2
 custom_channels:
-  conda-forge: https://mirrors.ustc.edu.cn/anaconda/cloud
-  pytorch: https://mirrors.ustc.edu.cn/anaconda/cloud
-  bioconda: https://mirrors.ustc.edu.cn/anaconda/cloud/bioconda
+  conda-forge: ${mirror}/cloud
+  pytorch: ${mirror}/cloud
+  bioconda: ${mirror}/cloud/bioconda
 auto_activate_base: false
 EOF
     else
