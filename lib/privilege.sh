@@ -357,15 +357,13 @@ else
             msg_warn "以下关键命令未在白名单中: ${missing_cmds[*]}"
         fi
 
-        # 确保审计日志目录存在
+        # 确保审计日志目录存在（模块加载期严禁交互式 sudo 阻塞）
         local log_dir
         log_dir=$(dirname "$ACL_AUDIT_LOG")
         if [[ ! -d "$log_dir" ]]; then
-            # 尝试创建目录
-            if is_root; then
-                mkdir -p "$log_dir" 2>/dev/null || true
-            elif command -v sudo &>/dev/null; then
-                sudo mkdir -p "$log_dir" 2>/dev/null || true
+            mkdir -p "$log_dir" 2>/dev/null || true
+            if [[ ! -d "$log_dir" && "${SUDO_NONINTERACTIVE:-0}" != "1" ]] && command -v sudo &>/dev/null; then
+                sudo -n mkdir -p "$log_dir" 2>/dev/null || true
             fi
         fi
     }

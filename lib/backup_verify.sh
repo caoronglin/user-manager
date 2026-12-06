@@ -12,14 +12,19 @@ readonly CHECKSUM_SUFFIX=".sha256"
 readonly CHECKSUM_DIR="${BACKUP_ROOT}/.checksums"
 
 # ============================================================
-# 校验和生成
+# 校验和生成（兼容压缩归档文件与传统目录备份）
 # ============================================================
 
+_backup_verify_is_target() {
+    local p="${1:-}"
+    [[ -n "$p" && (-f "$p" || -d "$p") ]]
+}
+
 # 生成备份校验文件
-# 参数: $1=备份路径
+# 参数: $1=备份路径（归档文件或目录）
 generate_backup_checksum() {
     local backup_path="${1:-}" backup_id username checksum_dir checksum_file temp_file file_count
-    [[ -n "$backup_path" && -d "$backup_path" ]] || return 1
+    _backup_verify_is_target "$backup_path" || return 1
     backup_id=$(basename "$backup_path")
     username=$(basename "$(dirname "$backup_path")")
     checksum_dir="$CHECKSUM_DIR/$username"
@@ -28,13 +33,24 @@ generate_backup_checksum() {
     temp_file=$(mktemp "${checksum_dir}/.checksum.XXXXXXXX") || return 1
 
     msg_step "正在生成校验文件..."
-    if ! (
-        cd "$backup_path" || exit 1
-        find . -type f ! -name "*${CHECKSUM_SUFFIX}" -exec sha256sum {} +
-    ) >"$temp_file"; then
-        rm -f "$temp_file"
-        msg_err "生成校验文件失败"
-        return 1
+    if [[ -f "$backup_path" ]]; then
+        if ! (
+            cd "$(dirname "$backup_path")" || exit 1
+            sha256sum "$backup_id"
+        ) >"$temp_file"; then
+            rm -f "$temp_file"
+            msg_err "生成校验文件失败"
+            return 1
+        fi
+    else
+        if ! (
+            cd "$backup_path" || exit 1
+            find . -type f ! -name "*${CHECKSUM_SUFFIX}" -exec sha256sum {} +
+        ) >"$temp_file"; then
+            rm -f "$temp_file"
+            msg_err "生成校验文件失败"
+            return 1
+        fi
     fi
     file_count=$(grep -Ec '^[[:xdigit:]]{64} [ *]' "$temp_file" || true)
     if ((file_count == 0)); then
@@ -53,11 +69,37 @@ generate_backup_checksum() {
 # 完整性验证
 # ============================================================
 
+# 校验归档容器自身结构可读性
+_backup_verify_archive_stream() {
+    local archive_path="${1:-}"
+    case "$archive_path" in
+    *.tar.zst)
+        command -v zstd &>/dev/null && zstd -t -- "$archive_path" &>/dev/null
+        ;;
+    *.tar.xz)
+        command -v xz &>/dev/null && xz -t -- "$archive_path" &>/dev/null
+        ;;
+    *.sqfs)
+        command -v unsquashfs &>/dev/null && unsquashfs -s "$archive_path" &>/dev/null
+        ;;
+    *.cramfs)
+        if command -v cramfsck &>/dev/null; then
+            cramfsck "$archive_path" &>/dev/null
+        else
+            [[ -s "$archive_path" ]]
+        fi
+        ;;
+    *)
+        return 0
+        ;;
+    esac
+}
+
 # 验证备份完整性
-# 参数: $1=备份路径
+# 参数: $1=备份路径（归档文件或目录）
 verify_backup_integrity() {
-    local backup_path="${1:-}" backup_id username checksum_file file_count
-    [[ -n "$backup_path" && -d "$backup_path" ]] || {
+    local backup_path="${1:-}" backup_id username checksum_file file_count check_root
+    _backup_verify_is_target "$backup_path" || {
         msg_err "备份路径不存在: $backup_path"
         return 1
     }
@@ -74,11 +116,17 @@ verify_backup_integrity() {
         return 1
     }
     msg_step "正在验证备份完整性..."
+    check_root="$backup_path"
+    [[ -f "$backup_path" ]] && check_root="$(dirname "$backup_path")"
     if ! (
-        cd "$backup_path" || exit 1
+        cd "$check_root" || exit 1
         sha256sum -c --status "$checksum_file"
     ); then
         msg_err "备份完整性验证失败"
+        return 1
+    fi
+    if [[ -f "$backup_path" ]] && ! _backup_verify_archive_stream "$backup_path"; then
+        msg_err "压缩归档容器结构校验失败: $backup_id"
         return 1
     fi
     msg_ok "备份完整性验证通过 ($file_count 个文件)"
@@ -94,7 +142,17 @@ quick_verify_backup() {
     local backup_path="$1"
     local sample_size="${2:-10}"
 
-    if [[ -z "$backup_path" ]] || [[ ! -d "$backup_path" ]]; then
+    if ! _backup_verify_is_target "$backup_path"; then
+        return 1
+    fi
+
+    if [[ -f "$backup_path" ]]; then
+        msg_step "快速验证归档文件..."
+        if [[ -s "$backup_path" ]] && _backup_verify_archive_stream "$backup_path" && sha256sum "$backup_path" &>/dev/null; then
+            msg_ok "归档快速验证通过"
+            return 0
+        fi
+        msg_warn "归档快速验证失败"
         return 1
     fi
 
@@ -133,18 +191,21 @@ quick_verify_backup() {
 verify_before_restore() {
     local backup_path="$1"
 
-    # 检查备份目录存在
-    if [[ ! -d "$backup_path" ]]; then
-        msg_err "备份目录不存在: $backup_path"
+    # 检查备份路径存在（支持压缩归档文件或传统目录）
+    if ! _backup_verify_is_target "$backup_path"; then
+        msg_err "备份点不存在: $backup_path"
         return 1
     fi
 
-    # 检查是否有文件
-    local file_count
-    file_count=$(find "$backup_path" -type f ! -name "*${CHECKSUM_SUFFIX}" 2>/dev/null | wc -l)
-
-    if ((file_count == 0)); then
-        msg_err "备份目录为空"
+    if [[ -d "$backup_path" ]]; then
+        local file_count
+        file_count=$(find "$backup_path" -type f ! -name "*${CHECKSUM_SUFFIX}" 2>/dev/null | wc -l)
+        if ((file_count == 0)); then
+            msg_err "备份目录为空"
+            return 1
+        fi
+    elif [[ ! -s "$backup_path" ]]; then
+        msg_err "备份归档为空: $backup_path"
         return 1
     fi
 
@@ -210,7 +271,7 @@ auto_checksum_after_backup() {
         return 0
     fi
 
-    if [[ -z "$backup_path" || ! -d "$backup_path" ]]; then
+    if ! _backup_verify_is_target "$backup_path"; then
         return 1
     fi
 
@@ -243,7 +304,7 @@ verify_all_user_backups() {
         while IFS= read -r -d '' dir; do
             results+=("$dir")
         done < <(find "$BACKUP_ROOT" -maxdepth 1 -type d ! -path "$BACKUP_ROOT" \
-            ! -name 'batch_*' ! -name 'manual' ! -name '.checksums' ! -name '.excludes' -print0 2>/dev/null)
+            ! -name 'batch_*' ! -name 'manual' ! -name '.*' -print0 2>/dev/null)
     fi
 
     draw_header "备份完整性验证"
@@ -251,16 +312,16 @@ verify_all_user_backups() {
     for user_dir in "${results[@]}"; do
         local uname
         uname=$(basename "$user_dir")
-        while IFS= read -r -d '' backup_dir; do
+        while IFS= read -r -d '' backup_item; do
             ((total += 1))
-            if verify_backup_integrity "$backup_dir"; then
+            if verify_backup_integrity "$backup_item"; then
                 ((passed += 1))
             else
                 ((failed += 1))
-                msg_warn "  $uname/$(basename "$backup_dir") - 验证失败"
+                msg_warn "  $uname/$(basename "$backup_item") - 验证失败"
             fi
-        done < <(find "$user_dir" -maxdepth 1 -type d \
-            \( -name 'full_*' -o -name 'inc_*' -o -name 'pre_restore_*' \) -print0 2>/dev/null | sort -z)
+        done < <(find "$user_dir" -maxdepth 1 \( -type d -o -type f \) \
+            \( -name 'full_*' -o -name 'inc_*' -o -name 'pre_restore_*' \) ! -name '*.sha256' -print0 2>/dev/null | sort -z)
     done
 
     echo ""
@@ -301,22 +362,22 @@ backup_health_report() {
 
         ((total_users += 1))
 
-        while IFS= read -r -d '' backup_dir; do
+        while IFS= read -r -d '' backup_item; do
             ((total_backups += 1))
             local bsize
-            bsize=$(du -sb "$backup_dir" 2>/dev/null | cut -f1)
+            bsize=$(du -sb "$backup_item" 2>/dev/null | cut -f1)
             total_size=$((total_size + ${bsize:-0}))
 
             local cs_file
-            cs_file="$CHECKSUM_DIR/$uname/$(basename "$backup_dir").sha256"
+            cs_file="$CHECKSUM_DIR/$uname/$(basename "$backup_item").sha256"
             if [[ -f "$cs_file" ]]; then
-                if verify_backup_integrity "$backup_dir" &>/dev/null; then
+                if verify_backup_integrity "$backup_item" &>/dev/null; then
                     ((total_verified += 1))
                 else
                     ((total_failed += 1))
                 fi
             fi
-        done < <(find "$user_dir" -maxdepth 1 -type d \( -name 'full_*' -o -name 'inc_*' \) -print0 2>/dev/null)
+        done < <(find "$user_dir" -maxdepth 1 \( -type d -o -type f \) \( -name 'full_*' -o -name 'inc_*' \) ! -name '*.sha256' -print0 2>/dev/null)
     done < <(find "$BACKUP_ROOT" -maxdepth 1 -type d ! -path "$BACKUP_ROOT" -print0 2>/dev/null)
 
     draw_info_card "备份用户数:" "$total_users"
@@ -335,19 +396,19 @@ backup_health_report() {
 generate_missing_checksums() {
     local count=0 generated=0
 
-    while IFS= read -r -d '' backup_dir; do
+    while IFS= read -r -d '' backup_item; do
         local uname bname
-        uname=$(basename "$(dirname "$backup_dir")")
-        bname=$(basename "$backup_dir")
+        uname=$(basename "$(dirname "$backup_item")")
+        bname=$(basename "$backup_item")
         local cs_file="$CHECKSUM_DIR/$uname/${bname}.sha256"
 
         if [[ ! -f "$cs_file" ]]; then
             ((count += 1))
-            if generate_backup_checksum "$backup_dir" &>/dev/null; then
+            if generate_backup_checksum "$backup_item" &>/dev/null; then
                 ((generated += 1))
             fi
         fi
-    done < <(find "$BACKUP_ROOT" -maxdepth 2 -type d \( -name 'full_*' -o -name 'inc_*' \) -print0 2>/dev/null)
+    done < <(find "$BACKUP_ROOT" -maxdepth 2 \( -type d -o -type f \) \( -name 'full_*' -o -name 'inc_*' \) ! -name '*.sha256' -print0 2>/dev/null)
 
     msg_ok "已为 $generated/$count 个备份生成校验和"
     return 0

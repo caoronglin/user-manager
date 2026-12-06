@@ -81,12 +81,21 @@ run_test "privilege.sh 有 shebang" grep -q '^#!/bin/bash' "$SCRIPT_DIR/lib/priv
 run_test "bootstrap.sh 有 shebang" grep -q '^#!/bin/bash' "$SCRIPT_DIR/lib/bootstrap.sh"
 
 echo ""
-echo -e "${C_BLUE}[4/6] 检查语法错误 (shellcheck)${C_RESET}"
+echo -e "${C_BLUE}[4/6] 检查语法错误 (shellcheck / bash -n)${C_RESET}"
 echo ""
 
-run_test "tui_manager.sh 无语法错误" shellcheck -x -S error "$SCRIPT_DIR/tui_manager.sh"
-run_test "audit_core.sh 无语法错误" shellcheck -x -S error "$SCRIPT_DIR/lib/audit_core.sh"
-run_test "privilege.sh 无语法错误" shellcheck -x -S error "$SCRIPT_DIR/lib/privilege.sh"
+check_script_syntax() {
+    local target="$1"
+    if command -v shellcheck &>/dev/null; then
+        shellcheck -x -S error "$target"
+    else
+        bash -n "$target"
+    fi
+}
+
+run_test "tui_manager.sh 无语法错误" check_script_syntax "$SCRIPT_DIR/tui_manager.sh"
+run_test "audit_core.sh 无语法错误" check_script_syntax "$SCRIPT_DIR/lib/audit_core.sh"
+run_test "privilege.sh 无语法错误" check_script_syntax "$SCRIPT_DIR/lib/privilege.sh"
 
 echo ""
 echo -e "${C_BLUE}[5/6] 检查关键功能${C_RESET}"

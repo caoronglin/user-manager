@@ -381,6 +381,35 @@ rl_action_smb_include_cli() {
     esac
 }
 
+rl_action_user_manage_cli() {
+    local sub="${1:-}"
+    shift || true
+    bash "${SCRIPT_DIR}/scripts/rl-user-manage.sh" "$sub" "$@"
+}
+
+rl_action_backup_status_cli() {
+    local user="${1:-}"
+    if [[ -n "$user" ]]; then
+        show_backup_status "$user"
+    else
+        list_backup_users
+    fi
+}
+
+rl_action_backup_verify_cli() {
+    verify_all_user_backups "${1:-}"
+}
+
+rl_action_ssh_guard_cli() {
+    local sub="${1:-status}"
+    shift || true
+    bash "${SCRIPT_DIR}/scripts/rl-ssh-guard.sh" "$sub" "$@"
+}
+
+rl_action_ops_doctor_cli() {
+    bash "${SCRIPT_DIR}/scripts/rl-doctor.sh" "$@"
+}
+
 action_list_by_group() {
     local group="${1:-}" id
 
@@ -416,10 +445,19 @@ action_register_defaults() {
     action_register "gpu.summary" "查看 GPU 只读摘要" "hosts" gpu_snapshot_kv "none" "cli" "safe"
     action_register "users.list" "查看托管用户" "users" list_managed_users "none" "both" "safe"
     action_register "users.create" "创建用户" "users" rl_action_users_create_cli "none" "cli" "dangerous"
+    action_register "users.info" "查看用户详情" "users" rl_action_user_manage_cli "none" "cli" "safe"
+    action_register "users.disable" "停用或挂起用户" "users" rl_action_user_manage_cli "none" "cli" "dangerous"
+    action_register "users.enable" "恢复停用用户" "users" rl_action_user_manage_cli "none" "cli" "dangerous"
+    action_register "users.passwd" "修改用户密码" "users" rl_action_user_manage_cli "none" "cli" "dangerous"
+    action_register "users.delete" "删除用户账户" "users" rl_action_user_manage_cli "none" "cli" "dangerous"
     action_register "users.quota" "用户配额操作" "users" rl_action_users_quota_cli "none" "cli" "dangerous"
     action_register "users.resource" "用户资源限制操作" "users" rl_action_users_resource_cli "none" "cli" "dangerous"
     action_register "mail.test" "发送测试邮件" "mail" rl_action_mail_test_cli "none" "cli" "safe"
     action_register "backup.run" "执行用户备份" "backup" rl_action_backup_run_cli "none" "cli" "dangerous"
+    action_register "backup.status" "查看备份状态" "backup" rl_action_backup_status_cli "none" "both" "safe"
+    action_register "backup.verify" "校验备份完整性" "backup" rl_action_backup_verify_cli "none" "both" "safe"
+    action_register "ssh.guard" "SSH 登录前提示与3次封禁守卫" "security" rl_action_ssh_guard_cli "none" "cli" "safe"
+    action_register "ops.doctor" "系统运维健康体检" "system" rl_action_ops_doctor_cli "none" "cli" "safe"
     action_register "audit.query" "查询审计日志" "audit" rl_action_audit_query_cli "none" "cli" "safe"
     action_register "audit.view" "查看审计日志" "audit" view_audit_log "none" "both" "safe"
     action_register "smb.status" "SMB 服务状态" "smb" rl_action_smb_status_cli "none" "both" "safe"

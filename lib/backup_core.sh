@@ -8,6 +8,186 @@
 source "$LIB_DIR/backup_excludes.sh"
 
 # ============================================================
+#  0. 压缩归档格式解析与打包/解包辅助
+# ============================================================
+
+_backup_archive_ext() {
+    case "${1:-}" in
+    zstd) printf '.tar.zst\n' ;;
+    squashfs) printf '.sqfs\n' ;;
+    cram) printf '.cramfs\n' ;;
+    xz) printf '.tar.xz\n' ;;
+    *) printf '\n' ;;
+    esac
+}
+
+_backup_detect_format() {
+    local target="${1:-}"
+    case "$target" in
+    *.tar.zst) printf 'zstd\n' ;;
+    *.sqfs) printf 'squashfs\n' ;;
+    *.cramfs) printf 'cram\n' ;;
+    *.tar.xz) printf 'xz\n' ;;
+    *)
+        if [[ -d "$target" ]]; then
+            printf 'rsync\n'
+        else
+            printf 'unknown\n'
+        fi
+        ;;
+    esac
+}
+
+_backup_resolve_effective_format() {
+    local requested="${1:-${BACKUP_FORMAT:-zstd}}"
+    requested=$(printf '%s' "$requested" | tr '[:upper:]' '[:lower:]')
+    case "$requested" in
+    cram | cramfs)
+        if command -v mkfs.cramfs &>/dev/null; then
+            printf 'cram\n'
+        elif command -v mksquashfs &>/dev/null; then
+            printf 'squashfs\n'
+        elif command -v zstd &>/dev/null; then
+            printf 'zstd\n'
+        else
+            printf 'rsync\n'
+        fi
+        ;;
+    squashfs | sqfs)
+        if command -v mksquashfs &>/dev/null; then
+            printf 'squashfs\n'
+        elif command -v zstd &>/dev/null; then
+            printf 'zstd\n'
+        else
+            printf 'rsync\n'
+        fi
+        ;;
+    zstd | tar.zst | auto)
+        if command -v zstd &>/dev/null; then
+            printf 'zstd\n'
+        elif command -v xz &>/dev/null; then
+            printf 'xz\n'
+        elif command -v mksquashfs &>/dev/null; then
+            printf 'squashfs\n'
+        else
+            printf 'rsync\n'
+        fi
+        ;;
+    xz | tar.xz)
+        if command -v xz &>/dev/null; then
+            printf 'xz\n'
+        elif command -v zstd &>/dev/null; then
+            printf 'zstd\n'
+        else
+            printf 'rsync\n'
+        fi
+        ;;
+    rsync | dir | none)
+        printf 'rsync\n'
+        ;;
+    *)
+        if command -v zstd &>/dev/null; then
+            printf 'zstd\n'
+        else
+            printf 'rsync\n'
+        fi
+        ;;
+    esac
+}
+
+_backup_compress_dir() {
+    local src_dir="$1"
+    local archive_path="$2"
+    local fmt="$3"
+    local level="${BACKUP_COMPRESS_LEVEL:-9}"
+    local tmp_archive="${archive_path}.tmp.$$"
+
+    rm -f -- "$tmp_archive" 2>/dev/null || true
+    case "$fmt" in
+    zstd)
+        if tar --numeric-owner -cf - -C "$src_dir" . | zstd -T0 "-${level}" -q -f -o "$tmp_archive"; then
+            mv -f -- "$tmp_archive" "$archive_path"
+            return 0
+        fi
+        ;;
+    squashfs)
+        if mksquashfs "$src_dir" "$tmp_archive" -comp zstd -noappend -quiet 2>/dev/null ||
+            mksquashfs "$src_dir" "$tmp_archive" -comp xz -noappend -quiet 2>/dev/null ||
+            mksquashfs "$src_dir" "$tmp_archive" -noappend -quiet; then
+            mv -f -- "$tmp_archive" "$archive_path"
+            return 0
+        fi
+        ;;
+    cram)
+        if command -v mkfs.cramfs &>/dev/null && mkfs.cramfs "$src_dir" "$tmp_archive"; then
+            mv -f -- "$tmp_archive" "$archive_path"
+            return 0
+        fi
+        ;;
+    xz)
+        if tar --numeric-owner -cf - -C "$src_dir" . | xz -T0 -6 -q >"$tmp_archive"; then
+            mv -f -- "$tmp_archive" "$archive_path"
+            return 0
+        fi
+        ;;
+    *)
+        return 1
+        ;;
+    esac
+    rm -f -- "$tmp_archive" 2>/dev/null || true
+    return 1
+}
+
+_backup_extract_archive() {
+    local archive_path="$1"
+    local dest_dir="$2"
+    local fmt
+    fmt=$(_backup_detect_format "$archive_path")
+    mkdir -p "$dest_dir" || return 1
+
+    case "$fmt" in
+    zstd)
+        zstd -dc -- "$archive_path" | tar --numeric-owner -xf - -C "$dest_dir"
+        ;;
+    xz)
+        xz -dc -- "$archive_path" | tar --numeric-owner -xf - -C "$dest_dir"
+        ;;
+    squashfs)
+        unsquashfs -f -q -d "$dest_dir" "$archive_path"
+        ;;
+    cram)
+        if command -v cramfsck &>/dev/null; then
+            cramfsck -x "$dest_dir" "$archive_path"
+        else
+            local mnt_dir
+            mnt_dir=$(mktemp -d) || return 1
+            if priv_mount -o loop,ro -t cramfs "$archive_path" "$mnt_dir" 2>/dev/null; then
+                rsync -a "$mnt_dir/" "$dest_dir/"
+                local rc=$?
+                priv_umount "$mnt_dir" 2>/dev/null || true
+                rmdir "$mnt_dir" 2>/dev/null || true
+                return $rc
+            fi
+            rmdir "$mnt_dir" 2>/dev/null || true
+            msg_err "缺少 cramfsck 或无法挂载 cramfs 镜像: $archive_path"
+            return 1
+        fi
+        ;;
+    *)
+        return 1
+        ;;
+    esac
+}
+
+_backup_list_points() {
+    local user_backup_dir="$1"
+    find "$user_backup_dir" -maxdepth 1 \( -type d -o -type f \) \
+        ! -path "$user_backup_dir" \
+        ! -name '.*' ! -name '*.sha256' ! -name '*.tmp.*' ! -name '*.log' \
+        -print0 2>/dev/null | sort -z
+}
+
+# ============================================================
 #  1. show_backup_status  —— 显示用户备份历史
 # ============================================================
 show_backup_status() {
@@ -31,27 +211,24 @@ show_backup_status() {
     echo ""
 
     # 表头
-    printf "  ${C_DIM}%-28s %-22s %s${C_RESET}\n" "备份点" "时间" "大小"
-    draw_line 60
+    printf "  ${C_DIM}%-34s %-10s %-20s %s${C_RESET}\n" "备份点" "格式" "时间" "大小"
+    draw_line 74
 
     local backup_count=0
-    while IFS= read -r -d '' backup_dir; do
-        local bname
-        bname=$(basename "$backup_dir")
-        local btime
-        btime=$(stat -c %y "$backup_dir" 2>/dev/null | cut -d'.' -f1)
-        local bsize
-        bsize=$(du -sh "$backup_dir" 2>/dev/null | cut -f1)
+    while IFS= read -r -d '' backup_item; do
+        local bname btime bsize bfmt
+        bname=$(basename "$backup_item")
+        btime=$(stat -c %y "$backup_item" 2>/dev/null | cut -d'.' -f1)
+        bsize=$(du -sh "$backup_item" 2>/dev/null | cut -f1)
+        bfmt=$(_backup_detect_format "$backup_item")
 
         # 根据类型上色
         local color="$C_RESET"
         [[ "$bname" == full_* ]] && color="$C_BGREEN"
-        [[ "$bname" == inc_* ]] && color="$C_RESET"
-        [[ "$bname" == pre_restore_* ]] && color="$C_RESET"
 
-        printf "  ${color}%-28s${C_RESET} %-22s ${C_BOLD}%s${C_RESET}\n" "$bname" "$btime" "$bsize"
+        printf "  ${color}%-34s${C_RESET} %-10s %-20s ${C_BOLD}%s${C_RESET}\n" "$bname" "$bfmt" "$btime" "$bsize"
         ((backup_count += 1))
-    done < <(find "$user_backup_dir" -maxdepth 1 -type d ! -path "$user_backup_dir" -print0 2>/dev/null | sort -z)
+    done < <(_backup_list_points "$user_backup_dir")
 
     echo ""
     if [[ $backup_count -eq 0 ]]; then
@@ -79,11 +256,13 @@ list_backup_users() {
     while IFS= read -r -d '' user_dir; do
         local uname
         uname=$(basename "$user_dir")
-        # 跳过 batch 批次目录和 manual 目录
-        [[ "$uname" == batch_* || "$uname" == "manual" ]] && continue
+        # 跳过 batch 批次目录、manual 目录及隐藏元数据目录 (.checksums/.excludes/.locks)
+        [[ "$uname" == batch_* || "$uname" == "manual" || "$uname" == .* ]] && continue
 
-        local bcount
-        bcount=$(find "$user_dir" -maxdepth 1 -type d ! -path "$user_dir" 2>/dev/null | wc -l)
+        local bcount=0
+        while IFS= read -r -d '' _; do
+            ((bcount += 1))
+        done < <(_backup_list_points "$user_dir")
         local tsize
         tsize=$(du -sh "$user_dir" 2>/dev/null | cut -f1)
 
@@ -101,6 +280,7 @@ list_backup_users() {
 # ============================================================
 manual_backup_user() {
     local username="$1"
+    local requested_fmt="${2:-${BACKUP_FORMAT:-zstd}}"
 
     if [[ -z "$username" ]]; then
         msg_err "用户名不能为空"
@@ -119,104 +299,123 @@ manual_backup_user() {
         return 1
     fi
 
+    local effective_fmt ext
+    effective_fmt=$(_backup_resolve_effective_format "$requested_fmt")
+    ext=$(_backup_archive_ext "$effective_fmt")
+    if [[ "$requested_fmt" != "$effective_fmt" && "$requested_fmt" != "auto" ]]; then
+        msg_warn "请求格式 '$requested_fmt' 在当前主机工具链下不可用，已自动选用 '$effective_fmt'"
+    fi
+
     local timestamp
     timestamp=$(date +%Y%m%d_%H%M%S)
 
-    # 查找最近一次备份用于增量（--link-dest）
+    # 查找最近一次目录备份用于 rsync 增量（--link-dest）
     local last_backup=""
     local backup_type="full"
-    if [[ -d "$BACKUP_ROOT/$username" ]]; then
+    if [[ "$effective_fmt" == "rsync" && -d "$BACKUP_ROOT/$username" ]]; then
         last_backup=$(find "$BACKUP_ROOT/$username" -maxdepth 1 -type d \
             \( -name 'inc_*' -o -name 'full_*' -o -name '2*' \) 2>/dev/null | sort -r | head -n1)
-    fi
-    if [[ -n "$last_backup" && -d "$last_backup" ]]; then
-        backup_type="incremental"
+        if [[ -n "$last_backup" && -d "$last_backup" ]]; then
+            backup_type="incremental"
+        fi
     fi
 
-    local backup_dir="$BACKUP_ROOT/$username/inc_${timestamp}"
-    [[ "$backup_type" == "full" ]] && backup_dir="$BACKUP_ROOT/$username/full_${timestamp}"
+    local backup_target
+    if [[ "$effective_fmt" == "rsync" ]]; then
+        backup_target="$BACKUP_ROOT/$username/inc_${timestamp}"
+        [[ "$backup_type" == "full" ]] && backup_target="$BACKUP_ROOT/$username/full_${timestamp}"
+    else
+        backup_target="$BACKUP_ROOT/$username/full_${timestamp}${ext}"
+    fi
 
     # 路径穿越防护：规范化后必须位于 BACKUP_ROOT 下
     local canonical
-    canonical=$(realpath -m -- "$backup_dir")
+    canonical=$(realpath -m -- "$backup_target")
     case "$canonical" in
     "$BACKUP_ROOT"/*) ;;
     *)
-        msg_err "安全拒绝: 备份路径不在 BACKUP_ROOT 下: $backup_dir"
+        msg_err "安全拒绝: 备份路径不在 BACKUP_ROOT 下: $backup_target"
         return 1
         ;;
     esac
 
+    local stage_dir="$backup_target"
+    if [[ "$effective_fmt" != "rsync" ]]; then
+        stage_dir="$BACKUP_ROOT/$username/.stage_${timestamp}_$$"
+    fi
+
     draw_header "手动备份 — $username"
     draw_info_card "源目录:" "$user_home"
-    draw_info_card "备份到:" "$backup_dir"
+    draw_info_card "备份到:" "$backup_target"
+    draw_info_card "存储格式:" "$effective_fmt"
     if [[ "$backup_type" == "incremental" ]]; then
         draw_info_card "备份类型:" "增量 (基于 $(basename "$last_backup"))" "$C_RESET"
     else
-        draw_info_card "备份类型:" "全量 (首次备份)" "$C_RESET"
+        draw_info_card "备份类型:" "全量 (独立完整快照)" "$C_RESET"
     fi
     echo ""
 
-    # 创建备份目录
-    if ! priv_mkdir -p "$backup_dir"; then
-        msg_err "创建备份目录失败"
+    # 创建工作目录
+    if ! priv_mkdir -p "$stage_dir"; then
+        msg_err "创建备份工作目录失败"
         return 1
     fi
-
-    if ! command -v rsync &>/dev/null; then
-        msg_warn "rsync 未安装，使用 cp 命令备份（速度较慢）"
-        if priv_cp -a "$user_home" "$backup_dir"; then
-            msg_ok "备份完成"
-            record_user_event "$username" "backup" "手动${backup_type}备份到 $backup_dir"
-            return 0
-        else
-            msg_err "cp 备份失败"
-            priv_rm -rf "$backup_dir"
-            return 1
-        fi
-    fi
-
-    msg_step "使用 rsync 进行${backup_type}备份..."
-
-    # 构建排除参数数组 —— 使用统一排除模块
-    local -a rsync_args=(-av --delete)
-
-    # 增量备份：使用 --link-dest 引用上次备份，仅传输差异
-    if [[ "$backup_type" == "incremental" ]]; then
-        rsync_args+=(--link-dest="$last_backup")
-    fi
-
-    build_rsync_exclude_args rsync_args
-
-    rsync_args+=("$user_home/" "$backup_dir/")
 
     local start_ts
     start_ts=$(date +%s)
 
-    if priv_rsync "${rsync_args[@]}"; then
-        local end_ts elapsed bsize
-        end_ts=$(date +%s)
-        elapsed=$((end_ts - start_ts))
-        bsize=$(du -sh "$backup_dir" 2>/dev/null | cut -f1)
-
-        echo ""
-        msg_ok "备份完成"
-        draw_info_card "备份类型:" "$backup_type"
-        draw_info_card "备份大小:" "$bsize"
-        draw_info_card "耗时:" "${elapsed}s"
-        record_user_event "$username" "backup" "手动${backup_type}备份到 $backup_dir"
-        # 自动生成校验和
-        if declare -f auto_checksum_after_backup &>/dev/null; then
-            auto_checksum_after_backup "$backup_dir" "$username"
+    if ! command -v rsync &>/dev/null; then
+        msg_warn "rsync 未安装，使用 cp 命令暂存数据（速度较慢）"
+        if ! priv_cp -a "$user_home/." "$stage_dir/"; then
+            msg_err "cp 备份失败"
+            priv_rm -rf "$stage_dir"
+            return 1
         fi
-        # 更新备份索引
-        update_backup_index "$username" "$backup_type" "$backup_dir" "${last_backup:-}"
-        return 0
     else
-        msg_err "rsync 备份失败"
-        priv_rm -rf "$backup_dir"
-        return 1
+        msg_step "使用 rsync 进行${backup_type}同步..."
+        local -a rsync_args=(-av --delete)
+        if [[ "$backup_type" == "incremental" && -n "$last_backup" ]]; then
+            rsync_args+=(--link-dest="$last_backup")
+        fi
+        build_rsync_exclude_args rsync_args
+        rsync_args+=("$user_home/" "$stage_dir/")
+
+        if ! priv_rsync "${rsync_args[@]}"; then
+            msg_err "rsync 备份失败"
+            priv_rm -rf "$stage_dir"
+            return 1
+        fi
     fi
+
+    if [[ "$effective_fmt" != "rsync" ]]; then
+        msg_step "正在打包高压缩归档 ($effective_fmt -> $(basename "$backup_target"))..."
+        if ! _backup_compress_dir "$stage_dir" "$backup_target" "$effective_fmt"; then
+            msg_err "高压缩备份打包失败 ($effective_fmt)"
+            priv_rm -rf "$stage_dir"
+            rm -f -- "$backup_target" 2>/dev/null || true
+            return 1
+        fi
+        priv_rm -rf "$stage_dir"
+    fi
+
+    local end_ts elapsed bsize
+    end_ts=$(date +%s)
+    elapsed=$((end_ts - start_ts))
+    bsize=$(du -sh "$backup_target" 2>/dev/null | cut -f1)
+
+    echo ""
+    msg_ok "备份完成"
+    draw_info_card "备份类型:" "$backup_type ($effective_fmt)"
+    draw_info_card "备份大小:" "$bsize"
+    draw_info_card "耗时:" "${elapsed}s"
+    record_user_event "$username" "backup" "手动${backup_type}(${effective_fmt})备份到 $backup_target"
+    # 自动生成校验和
+    if declare -f auto_checksum_after_backup &>/dev/null; then
+        auto_checksum_after_backup "$backup_target" "$username"
+    fi
+    # 更新备份索引
+    update_backup_index "$username" "$backup_type" "$backup_target" "${last_backup:-}"
+    return 0
 }
 
 # ============================================================
@@ -249,20 +448,30 @@ restore_user_backup() {
         return 1
     fi
 
-    # 如果未指定备份点，使用最新的
-    local backup_dir
+    # 如果未指定备份点，使用最新的（支持压缩归档与传统目录）
+    local backup_target=""
     if [[ -z "$backup_name" ]]; then
-        backup_dir=$(find "$user_backup_dir" -maxdepth 1 -type d ! -path "$user_backup_dir" 2>/dev/null | sort -r | head -n1)
-        if [[ -z "$backup_dir" ]]; then
+        backup_target=$(_backup_list_points "$user_backup_dir" | tr '\0' '\n' | sort -r | head -n1)
+        if [[ -z "$backup_target" ]]; then
             msg_err "没有找到可用的备份点"
             return 1
         fi
-        backup_name=$(basename "$backup_dir")
+        backup_name=$(basename "$backup_target")
     else
-        backup_dir="$user_backup_dir/$backup_name"
+        backup_target="$user_backup_dir/$backup_name"
+        if [[ ! -e "$backup_target" ]]; then
+            local candidate_ext
+            for candidate_ext in .tar.zst .sqfs .cramfs .tar.xz; do
+                if [[ -f "${backup_target}${candidate_ext}" ]]; then
+                    backup_target="${backup_target}${candidate_ext}"
+                    backup_name=$(basename "$backup_target")
+                    break
+                fi
+            done
+        fi
 
         # 路径穿越防护：备份点规范化后必须位于 BACKUP_ROOT 下
-        canonical=$(realpath -m -- "$backup_dir")
+        canonical=$(realpath -m -- "$backup_target")
         case "$canonical" in
         "$BACKUP_ROOT"/*) ;;
         *)
@@ -271,7 +480,7 @@ restore_user_backup() {
             ;;
         esac
 
-        if [[ ! -d "$backup_dir" ]]; then
+        if [[ ! -d "$backup_target" && ! -f "$backup_target" ]]; then
             msg_err "备份点不存在: ${C_BOLD}$backup_name${C_RESET}"
             return 1
         fi
@@ -291,7 +500,7 @@ restore_user_backup() {
 
     draw_header "恢复备份 — $username"
     draw_info_card "备份点:" "$backup_name"
-    draw_info_card "备份目录:" "$backup_dir"
+    draw_info_card "备份来源:" "$backup_target"
     draw_info_card "恢复到:" "$user_home"
     echo ""
 
@@ -303,19 +512,19 @@ restore_user_backup() {
         return 0
     fi
 
-    # 恢复前先备份当前数据
-    local pre_restore_backup
-    pre_restore_backup="$BACKUP_ROOT/$username/pre_restore_$(date +%Y%m%d_%H%M%S)"
     # 目标备份不完整时拒绝恢复；需由调用入口加载 backup_verify.sh。
     if ! declare -F verify_before_restore >/dev/null 2>&1; then
         msg_err "恢复已取消：备份校验模块未加载，禁止跳过安全检查"
         return 1
     fi
-    if ! verify_before_restore "$backup_dir"; then
+    if ! verify_before_restore "$backup_target"; then
         msg_err "恢复已取消：备份点未通过完整性检查"
         return 1
     fi
 
+    # 恢复前先备份当前数据
+    local pre_restore_backup
+    pre_restore_backup="$BACKUP_ROOT/$username/pre_restore_$(date +%Y%m%d_%H%M%S)"
     msg_step "先备份当前数据到: $pre_restore_backup"
     if ! priv_mkdir -p "$pre_restore_backup"; then
         msg_err "恢复已取消：无法创建恢复前保护目录"
@@ -326,9 +535,26 @@ restore_user_backup() {
         return 1
     fi
 
+    local restore_src="$backup_target"
+    local extract_stage=""
+    if [[ -f "$backup_target" ]]; then
+        extract_stage=$(mktemp -d) || {
+            msg_err "无法创建临时解压目录"
+            return 1
+        }
+        msg_step "正在解包高压缩归档 ($(_backup_detect_format "$backup_target"))..."
+        if ! _backup_extract_archive "$backup_target" "$extract_stage"; then
+            rm -rf -- "$extract_stage"
+            msg_err "归档解压失败，恢复中止（当前数据完好）"
+            return 1
+        fi
+        restore_src="$extract_stage"
+    fi
+
     msg_step "开始恢复..."
 
-    if priv_rsync -av --delete "$backup_dir/" "$user_home/"; then
+    if priv_rsync -av --delete "$restore_src/" "$user_home/"; then
+        [[ -n "$extract_stage" ]] && rm -rf -- "$extract_stage"
         # 修正所有权
         local user_uid user_gid
         user_uid=$(id -u "$username")
@@ -343,6 +569,7 @@ restore_user_backup() {
         record_user_event "$username" "restore" "从 $backup_name 恢复"
         return 0
     else
+        [[ -n "$extract_stage" ]] && rm -rf -- "$extract_stage"
         msg_err "恢复失败"
         return 1
     fi
@@ -382,6 +609,11 @@ configure_backup_schedule() {
     local cron_expr="0 $backup_hour * * *"
     local script_dir_target="/usr/local/bin"
     local script_path="${script_dir_target}/backup_user_${username}.sh"
+    local schedule_log_dir="${LOG_DIR:-/var/log/user_manager}"
+    local retention_days="${BACKUP_RETENTION_DAYS:-7}"
+    local min_keep="${BACKUP_MIN_KEEP:-3}"
+    local effective_fmt
+    effective_fmt=$(_backup_resolve_effective_format "${BACKUP_FORMAT:-zstd}")
 
     # 路径穿越防护：脚本路径规范化后必须位于 script_dir_target 下
     local canonical
@@ -399,7 +631,7 @@ configure_backup_schedule() {
 
     draw_header "配置定时备份 — $username"
     draw_info_card "备份时间:" "每天 ${backup_hour}:00"
-    draw_info_card "备份策略:" "增量备份 (--link-dest)"
+    draw_info_card "备份策略:" "高压缩独立快照 ($effective_fmt) + SHA256"
     draw_info_card "脚本路径:" "$script_path"
     echo ""
 
@@ -412,90 +644,155 @@ configure_backup_schedule() {
 
     msg_step "创建备份脚本: $script_path"
 
-    # 生成备份脚本 —— 所有路径使用绝对值直接嵌入
+    # 生成备份脚本 —— 所有路径使用绝对值直接嵌入，带 flock 防重入、高压缩归档与校验文件生成
     local script_content
     script_content=$(
         cat <<GENEOF
 #!/bin/bash
 # 自动备份脚本 — $username
 # 由用户管理系统生成于 $(date '+%Y-%m-%d %H:%M:%S')
-# 备份策略：增量备份（--link-dest 引用最近备份）
-# 数据保留：7天  日志保留：7天
+# 备份策略：高压缩归档 ($effective_fmt) + SHA256 校验 + flock 防重入
+# 数据保留：${retention_days}天（最少保留 ${min_keep} 份）
 
 USER="$username"
 BACKUP_ROOT="$BACKUP_ROOT"
 USER_HOME="$user_home"
-LOG_DIR="/var/log/user_manager"
+LOG_DIR="$schedule_log_dir"
 MANAGER_DIR="$abs_script_dir"
+BACKUP_FORMAT="$effective_fmt"
+COMPRESS_LEVEL="${BACKUP_COMPRESS_LEVEL:-9}"
+RETENTION_DAYS="$retention_days"
+MIN_KEEP="$min_keep"
 
 TIMESTAMP=\$(date +%Y%m%d_%H%M%S)
 
-mkdir -p "\$LOG_DIR"
+mkdir -p "\$LOG_DIR" "\$BACKUP_ROOT/\$USER" "\$BACKUP_ROOT/.locks" "\$BACKUP_ROOT/.checksums/\$USER"
 LOG_FILE="\$LOG_DIR/backup_\${USER}.log"
+LOCK_FILE="\$BACKUP_ROOT/.locks/backup_\${USER}.lock"
 
 log_msg() { echo "[\$(date '+%Y-%m-%d %H:%M:%S')] \$*" >> "\$LOG_FILE"; }
 
-# ── 判断备份类型（始终增量，无历史时全量） ──
-LINK_DEST_OPT=""
-LAST_BACKUP=\$(find "\$BACKUP_ROOT/\$USER" -maxdepth 1 -type d \( -name 'inc_*' -o -name 'full_*' \) 2>/dev/null | sort -r | head -n1)
-if [ -n "\$LAST_BACKUP" ] && [ -d "\$LAST_BACKUP" ]; then
-    BACKUP_TYPE="incremental"
-    BACKUP_DIR="\$BACKUP_ROOT/\$USER/inc_\$TIMESTAMP"
-    LINK_DEST_OPT="--link-dest=\$LAST_BACKUP"
-    log_msg "执行增量备份（基于 \$(basename "\$LAST_BACKUP")）"
-else
-    BACKUP_TYPE="full"
-    BACKUP_DIR="\$BACKUP_ROOT/\$USER/full_\$TIMESTAMP"
-    log_msg "未找到历史备份，执行全量备份"
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"\$LOCK_FILE"
+    if ! flock -n 9; then
+        log_msg "检测到同用户备份任务仍在运行，跳过本次触发"
+        exit 0
+    fi
 fi
 
-mkdir -p "\$BACKUP_DIR"
-
-# ── 使用预生成的排除文件 ──
+# ── 确定工作目录与排除文件 ──
 EXCLUDE_FILE="$BACKUP_ROOT/.excludes/backup_excludes.txt"
 if [ ! -f "\$EXCLUDE_FILE" ]; then
     log_msg "排除文件缺失，跳过排除: \$EXCLUDE_FILE"
     EXCLUDE_FILE=""
 fi
 
-# ── 执行 rsync（使用数组参数避免 eval 注入风险） ──
+LINK_DEST_OPT=""
+LAST_DIR=\$(find "\$BACKUP_ROOT/\$USER" -maxdepth 1 -type d \( -name 'inc_*' -o -name 'full_*' \) 2>/dev/null | sort -r | head -n1)
+if [ "\$BACKUP_FORMAT" = "rsync" ] && [ -n "\$LAST_DIR" ] && [ -d "\$LAST_DIR" ]; then
+    BACKUP_TYPE="incremental"
+    BACKUP_TARGET="\$BACKUP_ROOT/\$USER/inc_\$TIMESTAMP"
+    STAGE_DIR="\$BACKUP_TARGET"
+    LINK_DEST_OPT="--link-dest=\$LAST_DIR"
+else
+    BACKUP_TYPE="full"
+    case "\$BACKUP_FORMAT" in
+        zstd)     EXT=".tar.zst" ;;
+        squashfs) EXT=".sqfs" ;;
+        cram)     EXT=".cramfs" ;;
+        xz)       EXT=".tar.xz" ;;
+        *)        EXT="" ;;
+    esac
+    if [ -n "\$EXT" ]; then
+        BACKUP_TARGET="\$BACKUP_ROOT/\$USER/full_\${TIMESTAMP}\${EXT}"
+        STAGE_DIR="\$BACKUP_ROOT/\$USER/.stage_\${TIMESTAMP}_\$\$"
+    else
+        BACKUP_TARGET="\$BACKUP_ROOT/\$USER/full_\${TIMESTAMP}"
+        STAGE_DIR="\$BACKUP_TARGET"
+    fi
+fi
+
+mkdir -p "\$STAGE_DIR"
+
 RSYNC_ARGS=(-a --delete)
-if [ -n "\$EXCLUDE_FILE" ]; then
-    RSYNC_ARGS+=(--exclude-from="\$EXCLUDE_FILE")
-fi
-if [ -n "\$LINK_DEST_OPT" ]; then
-    RSYNC_ARGS+=(\$LINK_DEST_OPT)
-fi
-rsync "\${RSYNC_ARGS[@]}" --stats "\$USER_HOME/" "\$BACKUP_DIR/" >> "\$LOG_FILE" 2>&1
+[ -n "\$EXCLUDE_FILE" ] && RSYNC_ARGS+=(--exclude-from="\$EXCLUDE_FILE")
+[ -n "\$LINK_DEST_OPT" ] && RSYNC_ARGS+=("\$LINK_DEST_OPT")
+rsync "\${RSYNC_ARGS[@]}" --stats "\$USER_HOME/" "\$STAGE_DIR/" >> "\$LOG_FILE" 2>&1
 RC=\$?
 
-if [ \$RC -eq 0 ]; then
-    BACKUP_SIZE=\$(du -sh "\$BACKUP_DIR" 2>/dev/null | cut -f1)
-    log_msg "备份成功 (类型: \$BACKUP_TYPE, 大小: \$BACKUP_SIZE)"
-else
-    log_msg "备份失败 (退出码: \$RC)"
+if [ \$RC -ne 0 ]; then
+    log_msg "备份失败: rsync 退出码 \$RC"
+    rm -rf "\$STAGE_DIR"
+    exit \$RC
 fi
 
-# ── 安全清理超过7天的旧备份（最少保留5个） ──
+if [ "\$STAGE_DIR" != "\$BACKUP_TARGET" ]; then
+    TMP_ARC="\${BACKUP_TARGET}.tmp.\$\$"
+    case "\$BACKUP_FORMAT" in
+        zstd)
+            tar --numeric-owner -cf - -C "\$STAGE_DIR" . | zstd -T0 "-\${COMPRESS_LEVEL}" -q -f -o "\$TMP_ARC"
+            RC=\$?
+            ;;
+        squashfs)
+            mksquashfs "\$STAGE_DIR" "\$TMP_ARC" -comp zstd -noappend -quiet 2>/dev/null ||
+                mksquashfs "\$STAGE_DIR" "\$TMP_ARC" -noappend -quiet
+            RC=\$?
+            ;;
+        cram)
+            mkfs.cramfs "\$STAGE_DIR" "\$TMP_ARC"
+            RC=\$?
+            ;;
+        xz)
+            tar --numeric-owner -cf - -C "\$STAGE_DIR" . | xz -T0 -6 -q > "\$TMP_ARC"
+            RC=\$?
+            ;;
+    esac
+    rm -rf "\$STAGE_DIR"
+    if [ \$RC -eq 0 ] && [ -s "\$TMP_ARC" ]; then
+        mv -f "\$TMP_ARC" "\$BACKUP_TARGET"
+    else
+        rm -f "\$TMP_ARC"
+        log_msg "备份压缩失败 (format=\$BACKUP_FORMAT rc=\$RC)"
+        exit 1
+    fi
+fi
+
+BACKUP_SIZE=\$(du -sh "\$BACKUP_TARGET" 2>/dev/null | cut -f1)
+log_msg "备份成功 (格式: \$BACKUP_FORMAT, 类型: \$BACKUP_TYPE, 大小: \$BACKUP_SIZE)"
+
+# ── 自动生成校验清单（与 restore_user_backup 强校验契约一致） ──
+CS_FILE="\$BACKUP_ROOT/.checksums/\$USER/\$(basename "\$BACKUP_TARGET").sha256"
+if [ -f "\$BACKUP_TARGET" ]; then
+    (cd "\$BACKUP_ROOT/\$USER" && sha256sum "\$(basename "\$BACKUP_TARGET")") > "\${CS_FILE}.tmp.\$\$" && mv -f "\${CS_FILE}.tmp.\$\$" "\$CS_FILE"
+elif [ -d "\$BACKUP_TARGET" ]; then
+    (cd "\$BACKUP_TARGET" && find . -type f ! -name '*.sha256' -exec sha256sum {} +) > "\${CS_FILE}.tmp.\$\$" && mv -f "\${CS_FILE}.tmp.\$\$" "\$CS_FILE"
+fi
+[ -f "\$CS_FILE" ] && log_msg "校验文件已生成: \$CS_FILE"
+
+# ── 安全清理超期旧备份（最少保留 MIN_KEEP 个） ──
 log_msg "开始清理旧备份..."
-BACKUP_DIR_LIST=\$(find "\$BACKUP_ROOT/\$USER" -maxdepth 1 -type d \
-    \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) \
-    -mtime +7 -print 2>/dev/null | sort -r)
-if [ -n "\$BACKUP_DIR_LIST" ]; then
-    TOTAL_BACKUPS=\$(find "\$BACKUP_ROOT/\$USER" -maxdepth 1 -type d \
-        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) 2>/dev/null | wc -l)
-    KEEP_COUNT=\$((TOTAL_BACKUPS - \$(echo "\$BACKUP_DIR_LIST" | wc -l)))
-    if [ "\$KEEP_COUNT" -lt 5 ]; then
-        SKIP_COUNT=\$((5 - KEEP_COUNT))
-        BACKUP_DIR_LIST=\$(echo "\$BACKUP_DIR_LIST" | tail -n +\$((SKIP_COUNT + 1)))
+EXPIRED_LIST=\$(find "\$BACKUP_ROOT/\$USER" -maxdepth 1 \\( -type d -o -type f \\) \\
+    \\( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \\) ! -name '*.sha256' \\
+    -mtime +"$retention_days" -print 2>/dev/null | sort -r)
+if [ -n "\$EXPIRED_LIST" ]; then
+    TOTAL_BACKUPS=\$(find "\$BACKUP_ROOT/\$USER" -maxdepth 1 \\( -type d -o -type f \\) \\
+        \\( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \\) ! -name '*.sha256' 2>/dev/null | wc -l)
+    EXPIRED_COUNT=\$(echo "\$EXPIRED_LIST" | wc -l)
+    KEEP_COUNT=\$((TOTAL_BACKUPS - EXPIRED_COUNT))
+    if [ "\$KEEP_COUNT" -lt "\$MIN_KEEP" ]; then
+        SKIP_COUNT=\$((MIN_KEEP - KEEP_COUNT))
+        EXPIRED_LIST=\$(echo "\$EXPIRED_LIST" | tail -n +\$((SKIP_COUNT + 1)))
     fi
     CLEANED=0
-    while IFS= read -r bdir; do
-        [ -z "\$bdir" ] && continue
-        if [ "\$bdir" = "\$BACKUP_ROOT/\$USER"/* ]; then
-            rm -rf "\$bdir" 2>> "\$LOG_FILE" && CLEANED=\$((CLEANED + 1))
+    while IFS= read -r bitem; do
+        [ -z "\$bitem" ] && continue
+        if [ "\$bitem" = "\$BACKUP_ROOT/\$USER"/* ]; then
+            rm -rf "\$bitem" 2>> "\$LOG_FILE" && {
+                rm -f "\$BACKUP_ROOT/.checksums/\$USER/\$(basename "\$bitem").sha256" 2>/dev/null || true
+                CLEANED=\$((CLEANED + 1))
+            }
         fi
-    done <<< "\$BACKUP_DIR_LIST"
+    done <<< "\$EXPIRED_LIST"
     log_msg "清理完成: \$CLEANED 个旧备份"
 fi
 
@@ -529,13 +826,13 @@ GENEOF
         echo ""
         msg_ok "定时备份任务配置成功"
         draw_info_card "备份时间:" "每天 ${backup_hour}:00"
-        draw_info_card "备份策略:" "增量备份 (--link-dest)"
-        draw_info_card "数据保留:" "7天"
-        draw_info_card "日志位置:" "/var/log/user_manager/backup_${username}.log"
-        record_user_event "$username" "schedule_backup" "配置定时备份: 每天${backup_hour}点"
+        draw_info_card "备份策略:" "高压缩归档 ($effective_fmt) + SHA256"
+        draw_info_card "数据保留:" "${retention_days}天（至少保留 ${min_keep} 份）"
+        draw_info_card "日志位置:" "${schedule_log_dir}/backup_${username}.log"
+        record_user_event "$username" "schedule_backup" "配置定时备份: 每天${backup_hour}点 ($effective_fmt)"
         return 0
     else
-        msg_err "恢复失败"
+        msg_err "配置定时备份失败"
         return 1
     fi
 }
@@ -578,8 +875,8 @@ _safe_cleanup_backups() {
     esac
 
     local cleanup_list
-    cleanup_list=$(find "$user_backup_dir" -maxdepth 1 -type d \
-        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) \
+    cleanup_list=$(find "$user_backup_dir" -maxdepth 1 \( -type d -o -type f \) \
+        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) ! -name '*.sha256' \
         -mtime "+${retention_days}" -print 2>/dev/null | sort -r)
 
     if [[ -z "$cleanup_list" ]]; then
@@ -587,8 +884,8 @@ _safe_cleanup_backups() {
     fi
 
     local total_backups
-    total_backups=$(find "$user_backup_dir" -maxdepth 1 -type d \
-        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) 2>/dev/null | wc -l)
+    total_backups=$(find "$user_backup_dir" -maxdepth 1 \( -type d -o -type f \) \
+        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) ! -name '*.sha256' 2>/dev/null | wc -l)
 
     local keep_count=$((total_backups - $(echo "$cleanup_list" | wc -l)))
     if ((keep_count < min_keep)); then
@@ -596,14 +893,16 @@ _safe_cleanup_backups() {
         [[ -z "$cleanup_list" ]] && return 0
     fi
 
-    local cleaned=0 freed=0
-    local backup_dir
-    while IFS= read -r backup_dir; do
-        [[ -z "$backup_dir" ]] && continue
+    local cleaned=0 freed=0 owner_uname
+    owner_uname=$(basename "$user_backup_dir")
+    local backup_item
+    while IFS= read -r backup_item; do
+        [[ -z "$backup_item" ]] && continue
         local bsize
-        bsize=$(du -sb "$backup_dir" 2>/dev/null | cut -f1)
+        bsize=$(du -sb "$backup_item" 2>/dev/null | cut -f1)
         freed=$((freed + ${bsize:-0}))
-        if rm -rf "$backup_dir" 2>/dev/null; then
+        if rm -rf "$backup_item" 2>/dev/null; then
+            rm -f -- "${CHECKSUM_DIR:-$BACKUP_ROOT/.checksums}/$owner_uname/$(basename "$backup_item")${CHECKSUM_SUFFIX:-.sha256}" 2>/dev/null || true
             ((cleaned += 1))
         fi
     done <<<"$cleanup_list"
@@ -641,10 +940,11 @@ _backup_core_bounded_uint() {
 update_backup_index() {
     local username="$1"
     local backup_type="$2"
-    local backup_dir="$3"
+    local backup_target="$3"
     local depends_on="${4:-}"
 
-    [[ -z "$username" || -z "$backup_type" || -z "$backup_dir" || ! -d "$backup_dir" ]] && return 1
+    [[ -z "$username" || -z "$backup_type" || -z "$backup_target" ]] && return 1
+    [[ -d "$backup_target" || -f "$backup_target" ]] || return 1
 
     local index_file="$BACKUP_ROOT/$username/.backup_index.json"
 
@@ -659,12 +959,13 @@ update_backup_index() {
         ;;
     esac
 
-    local backup_id
-    backup_id=$(basename "$backup_dir")
+    local backup_id bformat
+    backup_id=$(basename "$backup_target")
+    bformat=$(_backup_detect_format "$backup_target")
     local timestamp
     timestamp=$(date -Iseconds)
     local bsize
-    bsize=$(du -sb "$backup_dir" 2>/dev/null | cut -f1)
+    bsize=$(du -sb "$backup_target" 2>/dev/null | cut -f1)
     bsize=${bsize:-0}
 
     local checksum_status="none"
@@ -676,10 +977,10 @@ update_backup_index() {
 
     if command -v jq &>/dev/null; then
         local entry
-        entry=$(jq -n --arg id "$backup_id" --arg type "$backup_type" \
+        entry=$(jq -n --arg id "$backup_id" --arg type "$backup_type" --arg fmt "$bformat" \
             --arg ts "$timestamp" --arg cs "$checksum_status" \
             --argjson size "$bsize" \
-            "{id: \$id, type: \$type, timestamp: \$ts, depends_on: $depends_value, size: \$size, checksum: \$cs}")
+            "{id: \$id, type: \$type, format: \$fmt, timestamp: \$ts, depends_on: $depends_value, size: \$size, checksum: \$cs}")
 
         if [[ -f "$index_file" ]]; then
             local tmp_file
@@ -916,8 +1217,18 @@ backup_all_users() {
             continue
         fi
 
-        local user_backup_dir="$batch_dir/$username"
-        if ! priv_mkdir -p "$user_backup_dir"; then
+        local effective_fmt ext user_backup_target stage_dir
+        effective_fmt=$(_backup_resolve_effective_format "${BACKUP_FORMAT:-zstd}")
+        ext=$(_backup_archive_ext "$effective_fmt")
+        if [[ "$effective_fmt" == "rsync" ]]; then
+            user_backup_target="$batch_dir/$username"
+            stage_dir="$user_backup_target"
+        else
+            user_backup_target="$batch_dir/${username}${ext}"
+            stage_dir="$batch_dir/.stage_${username}_$$"
+        fi
+
+        if ! priv_mkdir -p "$stage_dir"; then
             msg_err "  创建备份目录失败"
             echo "[$current/$total] $username — 失败: 无法创建备份目录" | priv_tee -a "$batch_log" >/dev/null
             ((failed_count += 1))
@@ -925,7 +1236,7 @@ backup_all_users() {
             continue
         fi
 
-        # 查找该用户最近的备份用于增量
+        # 查找该用户最近的目录备份用于增量加速
         local last_user_backup=""
         if [[ -d "$BACKUP_ROOT/$username" ]]; then
             last_user_backup=$(find "$BACKUP_ROOT/$username" -maxdepth 1 -type d \
@@ -936,12 +1247,12 @@ backup_all_users() {
         local -a rsync_args=(-a --delete)
         if [[ -n "$last_user_backup" && -d "$last_user_backup" ]]; then
             rsync_args+=(--link-dest="$last_user_backup")
-            msg_info "  增量备份 (基于 $(basename "$last_user_backup"))"
+            msg_info "  参考增量基准 (基于 $(basename "$last_user_backup"))"
         else
-            msg_info "  全量备份 (首次)"
+            msg_info "  全量快照 ($effective_fmt)"
         fi
         rsync_args+=("${exclude_args[@]}")
-        rsync_args+=("$user_home/" "$user_backup_dir/")
+        rsync_args+=("$user_home/" "$stage_dir/")
 
         local backup_start
         backup_start=$(date +%s)
@@ -949,22 +1260,41 @@ backup_all_users() {
         msg_info "  正在备份..."
 
         if priv_rsync "${rsync_args[@]}" >>"$batch_log" 2>&1; then
+            if [[ "$effective_fmt" != "rsync" ]]; then
+                if ! _backup_compress_dir "$stage_dir" "$user_backup_target" "$effective_fmt"; then
+                    priv_rm -rf "$stage_dir"
+                    rm -f -- "$user_backup_target" 2>/dev/null || true
+                    msg_err "  归档压缩失败 ($effective_fmt)"
+                    echo "[$current/$total] $username — 失败: 压缩失败 ($effective_fmt)" |
+                        priv_tee -a "$batch_log" >/dev/null
+                    ((failed_count += 1))
+                    failed_users+=("$username")
+                    continue
+                fi
+                priv_rm -rf "$stage_dir"
+            fi
+
             local backup_end elapsed bsize bsize_bytes
             backup_end=$(date +%s)
             elapsed=$((backup_end - backup_start))
-            bsize=$(priv_du -sh "$user_backup_dir" 2>/dev/null | cut -f1)
-            bsize_bytes=$(priv_du -sb "$user_backup_dir" 2>/dev/null | cut -f1)
+            bsize=$(priv_du -sh "$user_backup_target" 2>/dev/null | cut -f1)
+            bsize_bytes=$(priv_du -sb "$user_backup_target" 2>/dev/null | cut -f1)
             bsize_bytes=${bsize_bytes:-0}
 
-            msg_ok "  备份完成 ${C_DIM}(大小: ${bsize}, 耗时: ${elapsed}s)${C_RESET}"
-            echo "[$current/$total] $username — 成功 (大小: $bsize, 耗时: ${elapsed}s)" |
+            if declare -f auto_checksum_after_backup &>/dev/null; then
+                auto_checksum_after_backup "$user_backup_target" "$username" >/dev/null 2>&1 || true
+            fi
+
+            msg_ok "  备份完成 ${C_DIM}(格式: ${effective_fmt}, 大小: ${bsize}, 耗时: ${elapsed}s)${C_RESET}"
+            echo "[$current/$total] $username — 成功 (格式: $effective_fmt, 大小: $bsize, 耗时: ${elapsed}s)" |
                 priv_tee -a "$batch_log" >/dev/null
 
             ((success_count += 1))
             total_bytes=$((total_bytes + bsize_bytes))
             # 更新备份索引
-            update_backup_index "$username" "batch" "$user_backup_dir" "${last_user_backup:-}"
+            update_backup_index "$username" "batch" "$user_backup_target" "${last_user_backup:-}"
         else
+            priv_rm -rf "$stage_dir"
             msg_err "  备份失败"
             echo "[$current/$total] $username — 失败: rsync 执行错误" |
                 priv_tee -a "$batch_log" >/dev/null
@@ -1073,13 +1403,22 @@ backup_all_users_parallel() {
     # ── 注册临时文件清理 ──
     trap '_cleanup_exclude_temp_files; rm -f "$backup_script"; rm -rf "$results_dir"' EXIT INT TERM
 
+    local effective_fmt
+    effective_fmt=$(_backup_resolve_effective_format "${BACKUP_FORMAT:-zstd}")
+
     cat >"$backup_script" <<PEOF
 #!/bin/bash
 # 并行备份子任务脚本 — 自动生成
 # 所有路径已嵌入为绝对路径，无需 sed 替换
 
+BACKUP_ROOT="$BACKUP_ROOT"
+BACKUP_FORMAT="$effective_fmt"
+COMPRESS_LEVEL="${BACKUP_COMPRESS_LEVEL:-9}"
+BACKUP_AUTO_VERIFY="${BACKUP_AUTO_VERIFY:-true}"
+CHECKSUM_DIR="${CHECKSUM_DIR:-$BACKUP_ROOT/.checksums}"
 EXCLUDE_FILE="$exclude_file"
 BATCH_DIR="$batch_dir"
+BATCH_NAME=\$(basename "$batch_dir")
 BATCH_LOG="$batch_log"
 RESULTS_DIR="$results_dir"
 
@@ -1098,10 +1437,24 @@ if [[ -z "\$user_home" || ! -d "\$user_home" ]]; then
     exit 0
 fi
 
-user_backup_dir="\$BATCH_DIR/\$username"
-mkdir -p "\$user_backup_dir"
+case "\$BACKUP_FORMAT" in
+    zstd)     ext=".tar.zst" ;;
+    squashfs) ext=".sqfs" ;;
+    cram)     ext=".cramfs" ;;
+    xz)       ext=".tar.xz" ;;
+    *)        ext="" ;;
+esac
 
-# 查找该用户最近的备份用于增量
+if [[ -n "\$ext" ]]; then
+    user_backup_target="\$BATCH_DIR/\${username}\${ext}"
+    stage_dir="\$BATCH_DIR/.stage_\${username}_\$\$"
+else
+    user_backup_target="\$BATCH_DIR/\$username"
+    stage_dir="\$user_backup_target"
+fi
+mkdir -p "\$stage_dir"
+
+# 查找该用户最近的目录备份用于增量加速
 LINK_DEST_OPT=""
 LAST_BACKUP=\$(find "\$BACKUP_ROOT/\$username" -maxdepth 1 -type d \( -name 'inc_*' -o -name 'full_*' -o -name '2*' \) 2>/dev/null | sort -r | head -n1)
 if [[ -n "\$LAST_BACKUP" && -d "\$LAST_BACKUP" ]]; then
@@ -1110,18 +1463,59 @@ fi
 
 start_ts=\$(date +%s)
 
-rsync -a --delete --exclude-from="\$EXCLUDE_FILE" \$LINK_DEST_OPT \\
-    "\$user_home/" "\$user_backup_dir/" >> "\$BATCH_LOG" 2>&1
+RSYNC_ARGS=(-a --delete --exclude-from="\$EXCLUDE_FILE")
+[[ -n "\$LINK_DEST_OPT" ]] && RSYNC_ARGS+=("\$LINK_DEST_OPT")
+rsync "\${RSYNC_ARGS[@]}" "\$user_home/" "\$stage_dir/" >> "\$BATCH_LOG" 2>&1
 rc=\$?
+
+if [[ \$rc -eq 0 && "\$stage_dir" != "\$user_backup_target" ]]; then
+    tmp_arc="\${user_backup_target}.tmp.\$\$"
+    case "\$BACKUP_FORMAT" in
+        zstd)
+            tar --numeric-owner -cf - -C "\$stage_dir" . | zstd -T0 "-\${COMPRESS_LEVEL}" -q -f -o "\$tmp_arc"
+            rc=\$?
+            ;;
+        squashfs)
+            mksquashfs "\$stage_dir" "\$tmp_arc" -comp zstd -noappend -quiet 2>/dev/null ||
+                mksquashfs "\$stage_dir" "\$tmp_arc" -noappend -quiet
+            rc=\$?
+            ;;
+        cram)
+            mkfs.cramfs "\$stage_dir" "\$tmp_arc"
+            rc=\$?
+            ;;
+        xz)
+            tar --numeric-owner -cf - -C "\$stage_dir" . | xz -T0 -6 -q > "\$tmp_arc"
+            rc=\$?
+            ;;
+    esac
+    rm -rf "\$stage_dir"
+    if [[ \$rc -eq 0 && -s "\$tmp_arc" ]]; then
+        mv -f "\$tmp_arc" "\$user_backup_target"
+    else
+        rm -f "\$tmp_arc"
+        rc=1
+    fi
+fi
 
 end_ts=\$(date +%s)
 elapsed=\$((end_ts - start_ts))
 
 if [[ \$rc -eq 0 ]]; then
-    bsize=\$(du -sh "\$user_backup_dir" 2>/dev/null | cut -f1)
-    echo "OK \$username (大小: \$bsize, 耗时: \${elapsed}s)"
+    if [[ "\$BACKUP_AUTO_VERIFY" == "true" ]]; then
+        mkdir -p "\$CHECKSUM_DIR/\$BATCH_NAME"
+        cs_file="\$CHECKSUM_DIR/\$BATCH_NAME/\$(basename "\$user_backup_target").sha256"
+        if [[ -f "\$user_backup_target" ]]; then
+            (cd "\$BATCH_DIR" && sha256sum "\$(basename "\$user_backup_target")") > "\${cs_file}.tmp.\$\$" && mv -f "\${cs_file}.tmp.\$\$" "\$cs_file"
+        else
+            (cd "\$user_backup_target" && find . -type f ! -name '*.sha256' -exec sha256sum {} +) > "\${cs_file}.tmp.\$\$" && mv -f "\${cs_file}.tmp.\$\$" "\$cs_file"
+        fi
+    fi
+    bsize=\$(du -sh "\$user_backup_target" 2>/dev/null | cut -f1)
+    echo "OK \$username (格式: \$BACKUP_FORMAT, 大小: \$bsize, 耗时: \${elapsed}s)"
     echo "OK \$bsize \${elapsed}s" > "\$RESULTS_DIR/\$username"
 else
+    rm -rf "\$stage_dir" 2>/dev/null || true
     echo "FAIL \$username (退出码: \$rc)"
     echo "FAIL \$rc" > "\$RESULTS_DIR/\$username"
 fi
@@ -1231,7 +1625,7 @@ show_backup_batches() {
         local bname
         bname=$(basename "$batch_dir")
         local ucount
-        ucount=$(find "$batch_dir" -maxdepth 1 -type d ! -path "$batch_dir" ! -name '*.log' 2>/dev/null | wc -l)
+        ucount=$(find "$batch_dir" -maxdepth 1 \( -type d -o -type f \) ! -path "$batch_dir" ! -name '.*' ! -name '*.log' ! -name '*.sha256' 2>/dev/null | wc -l)
         local tsize
         tsize=$(priv_du -sh "$batch_dir" 2>/dev/null | cut -f1)
 
@@ -1259,20 +1653,29 @@ restore_from_batch() {
     fi
 
     local batch_dir="$BACKUP_ROOT/batch_${batch_id}"
-    local user_backup_dir="$batch_dir/$username"
+    local user_backup_target="$batch_dir/$username"
+    if [[ ! -d "$user_backup_target" && ! -f "$user_backup_target" ]]; then
+        local candidate_ext
+        for candidate_ext in .tar.zst .sqfs .cramfs .tar.xz; do
+            if [[ -f "${user_backup_target}${candidate_ext}" ]]; then
+                user_backup_target="${user_backup_target}${candidate_ext}"
+                break
+            fi
+        done
+    fi
 
     # 路径穿越防护：规范化后必须位于 BACKUP_ROOT 下（覆盖 batch_id 与 username 拼接）
     local canonical
-    canonical=$(realpath -m -- "$user_backup_dir")
+    canonical=$(realpath -m -- "$user_backup_target")
     case "$canonical" in
     "$BACKUP_ROOT"/*) ;;
     *)
-        msg_err "安全拒绝: 备份路径不在 BACKUP_ROOT 下: $user_backup_dir"
+        msg_err "安全拒绝: 备份路径不在 BACKUP_ROOT 下: $user_backup_target"
         return 1
         ;;
     esac
 
-    if [[ ! -d "$user_backup_dir" ]]; then
+    if [[ ! -d "$user_backup_target" && ! -f "$user_backup_target" ]]; then
         msg_err "无法找到备份: ${C_BOLD}${batch_id}/${username}${C_RESET}"
         return 1
     fi
@@ -1290,12 +1693,12 @@ restore_from_batch() {
     fi
 
     local bsize
-    bsize=$(priv_du -sh "$user_backup_dir" 2>/dev/null | cut -f1)
+    bsize=$(priv_du -sh "$user_backup_target" 2>/dev/null | cut -f1)
 
     draw_header "从批次恢复 — $username"
     draw_info_card "批次ID:" "$batch_id"
     draw_info_card "备份大小:" "$bsize"
-    draw_info_card "备份目录:" "$user_backup_dir"
+    draw_info_card "备份来源:" "$user_backup_target"
     draw_info_card "恢复到:" "$user_home"
     echo ""
 
@@ -1307,26 +1710,59 @@ restore_from_batch() {
         return 0
     fi
 
-    # 先备份当前数据
+    # 完整性强制校验（消除跳过 verify_before_restore 的漏洞）
+    if ! declare -F verify_before_restore >/dev/null 2>&1; then
+        msg_err "恢复已取消：备份校验模块未加载，禁止跳过安全检查"
+        return 1
+    fi
+    if ! verify_before_restore "$user_backup_target"; then
+        msg_err "恢复已取消：批次备份未通过完整性检查"
+        return 1
+    fi
+
+    # 先备份当前数据（失败则中止）
     local pre_restore
     pre_restore="$BACKUP_ROOT/$username/pre_restore_$(date +%Y%m%d_%H%M%S)"
     msg_step "备份当前数据到: $pre_restore"
-    priv_mkdir -p "$pre_restore"
-    priv_rsync -a "$user_home/" "$pre_restore/" 2>/dev/null || true
+    if ! priv_mkdir -p "$pre_restore" || ! priv_rsync -a "$user_home/" "$pre_restore/"; then
+        msg_err "恢复已取消：恢复前保护备份失败，未覆盖用户数据"
+        return 1
+    fi
+
+    local restore_src="$user_backup_target"
+    local extract_stage=""
+    if [[ -f "$user_backup_target" ]]; then
+        extract_stage=$(mktemp -d) || {
+            msg_err "无法创建临时解压目录"
+            return 1
+        }
+        msg_step "正在解压批次归档 ($(_backup_detect_format "$user_backup_target"))..."
+        if ! _backup_extract_archive "$user_backup_target" "$extract_stage"; then
+            rm -rf -- "$extract_stage"
+            msg_err "批次归档解压失败"
+            return 1
+        fi
+        restore_src="$extract_stage"
+    fi
 
     # 执行恢复
     msg_step "开始恢复..."
-    if priv_rsync -av --delete "$user_backup_dir/" "$user_home/"; then
+    if priv_rsync -av --delete "$restore_src/" "$user_home/"; then
+        [[ -n "$extract_stage" ]] && rm -rf -- "$extract_stage"
         local user_uid user_gid
         user_uid=$(id -u "$username")
         user_gid=$(id -g "$username")
-        priv_chown -R "${user_uid}:${user_gid}" "$user_home"
+        if ! priv_chown -R "${user_uid}:${user_gid}" "$user_home"; then
+            msg_err "文件已恢复，但所有权修复失败"
+            return 1
+        fi
 
         echo ""
         msg_ok "恢复完成"
         record_user_event "$username" "restore_batch" "从批次 $batch_id 恢复"
         return 0
     else
+        [[ -n "$extract_stage" ]] && rm -rf -- "$extract_stage"
         msg_err "恢复失败"
         return 1
     fi

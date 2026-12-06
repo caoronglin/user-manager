@@ -2,34 +2,15 @@
 
 ## Unreleased
 
-### Added
+### Added / Changed
 
-- Add a read-only **Health check** page to the Web console: it probes service health, the current session, snapshot freshness for every permitted read capability, and the Web configuration endpoints, then reports pass / warning / failed / skipped results with an overall score. No new endpoint, no privileged action and no write path is involved.
-- Add client-side search, pagination, sorting and date-range filtering to the users, resources, reports, SMB, notifications and audit lists; notification lists can now filter by event type.
-- Expose `version` and `uptime_seconds` on the public `/api/health` response (no host, path, account or configuration details are included).
-- Add **Web users** and **Sessions** pages to the console, giving `web_users.manage` / `sessions.manage` holders a UI for the existing `/api/web-users` and `/api/sessions` endpoints: create users with role and password policy, change role, reset a password, delete a user (never the signed-in one), and revoke other active sessions while leaving the current session alone.
-- Persist Web security audit rows in `web_audit` for login success/failure/throttling, logout, MFA setup/verify/challenge/disable, API token creation/revocation and Web user management. Only fixed route/capability/target/result labels, the Web user id, the session hash and the client-IP placeholder are stored — never passwords, TOTP codes, cookies, CSRF tokens or token plaintext.
-- Add read-only `GET /api/web-audit` (`settings.manage`) with newest-first cursor pagination and `result` / `route_name` filters. `session_hash` is truncated to its first 12 characters before leaving the server.
-- Add a **Security audit** console page (`#/web-audit`) that renders the same fixed, redacted audit events with result tags and cursor paging.
-- Add read-only `GET /api/checkup` (`dashboard.read`): one aggregate request returns the version, uptime, per-capability snapshot freshness (filtered by the caller's RBAC) and the validated manifest overall status. The **Health check** page now derives all snapshot rows from this single response instead of probing every read endpoint.
+- **全面切换 Bubble Tea 全屏 TUI (`tui/`)**：使用 `github.com/charmbracelet/bubbletea`、`bubbles` 与 `lipgloss` 构建 8 视图现代运维终端界面，`run.sh` 交互终端下默认启动 Bubble Tea TUI，保留 `--cli` / `--no-tui` 经典界面兼容与 `c` 一键切入经典向导，并修复 Bash 回退 TUI 索引 `${selected+1}`、中文宽度/边框溢出缺陷。
+- **全面移除 Web 与只读快照/spool 链路**：移除 `web/`、`umweb`、`lib/snapshot_*.sh`、`scripts/rl-snapshot.sh`、`scripts/check_web_security.sh`、Web systemd/tmpfiles 单元、事件 spool 与对应文档/CI 任务，保留跨主机只读 `host_probe_core.sh` / `gpu_core.sh` 供 `scripts/rl-hosts.sh` 使用。
+- **SSH 登录前安全警告与 3 次密码失败封禁 5 分钟**：新增 OpenSSH pre-login `Banner` + `MaxAuthTries 3` drop-in、Fail2ban `sshd.local` 默认收敛为 `300s / 300s / 3`，新增 `scripts/rl-ssh-guard.sh`（`flock` 并发安全单 IP 失败计数 + PAM `pam_exec` 联动），第 3 次失败及封禁期内精确返回报错 `已失败3次，该IP将被封禁5分钟`。
+- **高压缩备份与完整性闭环**：默认支持 `zstd` (`.tar.zst`)，同时支持 `squashfs` (`.sqfs`)、`cram` (`.cramfs`，缺 `mkfs.cramfs` 自动降级 `squashfs`/`zstd`)、`xz` (`.tar.xz`) 与 `rsync` 目录模式；为定时/串行/并行/批次备份补全 `.sha256` 校验与 `flock` 防重入锁，修复 `backup_all_users_parallel` 缺失 `BACKUP_ROOT`、`restore_from_batch` 跳过校验、定时任务硬编码日志路径与误报 `"恢复失败"` 等逻辑悖论。
+- **统一运维 CLI 与模块加载解耦**：新增 `scripts/rl.sh` 统一分发器、`scripts/rl-doctor.sh` 运维自检、`scripts/rl-user-manage.sh` (`info`/`disable`/`enable`/`passwd`/`delete`)、扩展 `rl-user-list.sh` (`--plain`/`--json`) 与 `rl-backup-run.sh`；修复 `lib/privilege.sh` 模块加载期阻塞性 `sudo mkdir` 及 `ACL_AUDIT_LOG` 路径错配。
 
-### Fixed
-
-- Derive the local host id from the validated `hosts` snapshot envelope in `GET /api/hosts/:id`; the previous check read a field that the snapshot data never contains, so every host id was reported as unmatched. `GET /api/hosts/:id/gpu` now returns 404 for unknown hosts instead of replying with the local GPU snapshot for any id.
-- Rate-limit `POST /api/auth/mfa/challenge` with the same IP + user exponential backoff as login, so a pending session cannot be used to brute-force a 6-digit TOTP code.
-- Return 404 when `PATCH /api/web-users/:id` targets an unknown web user instead of silently returning 200.
-- Expand the "system and settings" submenu whenever a nested page (health, MFA, API tokens, WeCom settings) is opened directly by hash, and remove two dead variables in the dashboard and users pages.
-- Pin the transitive `source-map-js` dependency to 1.2.2 via an npm `override`, clearing the three high-severity `npm audit` findings that would fail the CI frontend job.
-- Run the frontend component tests with `--test-concurrency=1`; the parallel runner intermittently hits thread-spawn limits in constrained containers, which the repository already documents as an environment-level flake.
-
-### Validation
-
-- Backend: `cargo test --locked` passes (28 unit + 61 integration tests, 89 total, including the new `web_audit`, `web_audit_api` and `checkup_api` suites); `cargo clippy --locked --all-targets -- -D warnings` is clean. `cargo fmt --check` is inconclusive in this checkout because the installed rustfmt (1.99.1) reformats files that older releases left unchanged; only intentionally edited files were kept formatted.
-- Frontend: `npm test` passes 29/29 (access 9, health 7, identity-admin 8, web-audit 5), `npm run build` succeeds, and `npm audit --audit-level=high` reports 0 vulnerabilities.
-- Shell: full regression (`--level all`) passes 44 suites with 0 failures and 1 optional performance suite skipped; `shellcheck --severity=error` and `shfmt -d` (v3.12.0) both scan 137 tracked scripts with 0 findings.
-- These checks ran locally with a self-installed Rust toolchain; no target-host deployment, live WeCom delivery or full WCAG audit was performed.
-
-## 0.3.0 (unreleased — 已推送 main，未打 tag)
+## 0.3.0 (historical)
 
 > 状态说明：本节记录的是**尚未发布**的候选版本。截至 2026-10-11，远端 tag 仍只有 `v0.1.0`、`v0.2.0` 两个，但本文件与其支撑代码**已进入 Git 历史并推送到 `origin/main`**。此前 2026-10-02 记录的「未进入 Git 历史」已随本次推送失效。
 >

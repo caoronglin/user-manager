@@ -102,12 +102,21 @@ if [[ "${UM_INCLUDE_LINT:-0}" == "1" ]]; then
     fi
 fi
 
-for rl_script in rl-user-list rl-user-create rl-user-quota rl-user-resource rl-mail-test rl-backup-run rl-audit-query rl-smb-manage rl-action-list rl-hosts rl-remote-entry; do
+for rl_script in rl rl-doctor rl-ssh-guard rl-user-manage rl-user-list rl-user-create rl-user-quota rl-user-resource rl-mail-test rl-backup-run rl-audit-query rl-smb-manage rl-action-list rl-hosts rl-remote-entry; do
     test_start "scripts/$rl_script.sh 存在且可执行"
     if [[ -x "$PROJECT_ROOT/scripts/$rl_script.sh" ]]; then
         test_pass
     else
         test_fail "scripts/$rl_script.sh 不存在或不可执行"
+    fi
+done
+
+for rl_help_script in rl rl-doctor rl-ssh-guard rl-user-manage; do
+    test_start "scripts/${rl_help_script}.sh --help 退出码为 0"
+    if bash "$PROJECT_ROOT/scripts/${rl_help_script}.sh" --help >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "${rl_help_script}.sh --help 返回非零"
     fi
 done
 

@@ -29,7 +29,7 @@ readonly ACL_CACHE_TTL=300 # 缓存有效期 5 分钟
 declare -p _ACL_CACHE_TIMESTAMP >/dev/null 2>&1 || declare -gA _ACL_CACHE_TIMESTAMP=()
 
 # 审计日志配置
-readonly ACL_AUDIT_LOG="${ACL_AUDIT_LOG:-$DATA_BASE/logs/audit.log}"
+readonly ACL_AUDIT_LOG="${ACL_AUDIT_LOG:-${LOG_DIR:-$DATA_BASE/logs}/audit.log}"
 readonly ACL_AUDIT_MAX_SIZE=$((10 * 1024 * 1024)) # 10MB 轮转
 
 # ============================================================

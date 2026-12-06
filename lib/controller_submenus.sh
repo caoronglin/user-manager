@@ -652,15 +652,22 @@ _handle_ssh_fail2ban() {
         ;;
     3) security_baseline_show_fail2ban_status ;;
     4)
-        read_input "bantime 秒数" "600"
+        read_input "bantime 秒数" "300"
         local bantime="$REPLY_INPUT"
-        read_input "findtime 秒数" "600"
+        read_input "findtime 秒数" "300"
         local findtime="$REPLY_INPUT"
-        read_input "maxretry 次数" "5"
+        read_input "maxretry 次数" "3"
         local maxretry="$REPLY_INPUT"
-        security_baseline_configure_fail2ban_sshd_jail "${bantime:-600}" "${findtime:-600}" "${maxretry:-5}"
+        security_baseline_configure_fail2ban_sshd_jail "${bantime:-300}" "${findtime:-300}" "${maxretry:-3}"
         ;;
     5) security_baseline_fail2ban_list_jails ;;
+    6) security_baseline_configure_ssh_3strike_policy ;;
+    7) security_baseline_ssh_guard_status ;;
+    8)
+        read_input "需要解封的 IP 地址" ""
+        local unban_ip="$REPLY_INPUT"
+        [[ -n "$unban_ip" ]] && security_baseline_ssh_guard_unban "$unban_ip"
+        ;;
     *) msg_err "无效的选项" ;;
     esac
 }
@@ -670,8 +677,11 @@ ssh_fail2ban_menu() {
         "1:SSH 安全基线摘要" \
         "2:最近认证失败" \
         "3:Fail2ban 状态" \
-        "4:配置 sshd jail" \
-        "5:列出全部 jails"
+        "4:配置 sshd jail (3次/5分钟)" \
+        "5:列出全部 jails" \
+        "6:启用登录前警告+3次封禁策略" \
+        "7:查看 SSH IP 封禁状态" \
+        "8:解除指定 IP 封禁"
 }
 
 # --- SMB 管理子菜单 ---

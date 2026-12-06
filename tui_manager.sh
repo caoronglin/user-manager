@@ -408,7 +408,7 @@ tui_show_managed_users_view() {
         done
 
         tui_statusbar_draw $((TUI_LINES - 1)) \
-            "托管用户 ${selected+1}/${#users[@]}" \
+            "托管用户 $((selected + 1))/${#users[@]}" \
             "↑/↓ 滚动  Enter 详情  q 返回"
 
         local key
@@ -1346,11 +1346,63 @@ run_monitor_view() {
     done
 }
 
+_tui_resolve_bubbletea_bin() {
+    local repo_bin="$SCRIPT_DIR/tui/bin/um-tui"
+    local cache_dir="${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/user-manager"
+    local cache_bin="$cache_dir/um-tui"
+
+    if [[ -x "$repo_bin" ]]; then
+        printf '%s\n' "$repo_bin"
+        return 0
+    fi
+    if [[ -d "$SCRIPT_DIR/tui" && -f "$SCRIPT_DIR/tui/go.mod" ]] && command -v go >/dev/null 2>&1; then
+        mkdir -p "$cache_dir" 2>/dev/null || return 1
+        local rebuild=0
+        if [[ ! -x "$cache_bin" ]]; then
+            rebuild=1
+        else
+            local src
+            for src in "$SCRIPT_DIR"/tui/*.go "$SCRIPT_DIR/tui/go.mod"; do
+                [[ -f "$src" && "$src" -nt "$cache_bin" ]] && {
+                    rebuild=1
+                    break
+                }
+            done
+        fi
+        if ((rebuild == 1)); then
+            (cd "$SCRIPT_DIR/tui" && go build -o "$cache_bin" .) >/dev/null 2>&1 || return 1
+        fi
+        if [[ -x "$cache_bin" ]]; then
+            printf '%s\n' "$cache_bin"
+            return 0
+        fi
+    fi
+    return 1
+}
+
 main() {
+    local use_bash_fallback=0
+    case "${1:-}" in
+    --bash | --fallback)
+        use_bash_fallback=1
+        shift
+        ;;
+    esac
+    [[ "${USER_MANAGER_TUI_ENGINE:-auto}" == "bash" ]] && use_bash_fallback=1
+
     if ! tui_terminal_supported; then
         printf '无法启动全屏 TUI（%s）。请使用 bash run.sh --no-tui，或在支持 ANSI 光标定位的交互终端中重试。\n' "$TUI_TERMINAL_REASON" >&2
         return 3
     fi
+
+    if ((use_bash_fallback == 0)); then
+        local bubble_bin
+        if bubble_bin=$(_tui_resolve_bubbletea_bin); then
+            export UM_PROJECT_ROOT="$SCRIPT_DIR"
+            exec "$bubble_bin" "$@"
+        fi
+    fi
+
     check_dependencies || exit 1
     load_config || exit 1
     setup_trap_handler

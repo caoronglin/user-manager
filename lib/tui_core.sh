@@ -998,6 +998,7 @@ tui_prompt_select() {
         tui_reset
 
         local option_row=$((row + 2))
+        local inner_w=$((width - 4))
         local i
         for i in "${!options[@]}"; do
             tui_move "$option_row" $((col + 2))
@@ -1007,7 +1008,7 @@ tui_prompt_select() {
             else
                 tui_fg "$TUI_COLOR_FG"
             fi
-            printf "%-${width}s" "  ${options[$i]}"
+            tui_pad_display "  ${options[$i]}" "$inner_w"
             tui_reset
             ((option_row++))
         done
@@ -1184,8 +1185,11 @@ tui_confirm() {
     local message="$1"
     local default="${2:-n}"
 
-    local width=$((${#message} + 10))
+    local msg_w
+    msg_w=$(tui_display_width "$message")
+    local width=$((msg_w + 10))
     [[ $width -gt 60 ]] && width=60
+    [[ $width -lt 36 ]] && width=36
 
     local row=$(((TUI_LINES - 5) / 2))
     local col=$(((TUI_COLS - width) / 2))
@@ -1249,7 +1253,11 @@ tui_message() {
     local title="$1"
     local message="$2"
 
-    local width=$((${#message} + 8))
+    local msg_w title_w
+    msg_w=$(tui_display_width "$message")
+    title_w=$(tui_display_width "$title")
+    local width=$((msg_w + 8))
+    ((title_w + 8 > width)) && width=$((title_w + 8))
     [[ $width -gt 70 ]] && width=70
     [[ $width -lt 40 ]] && width=40
 

@@ -188,6 +188,58 @@ else
     test_fail "未读取到预期认证失败日志"
 fi
 
+test_start "默认 jail 配置为 3 次失败封禁 5 分钟 (300s)"
+rm -f "$SECURITY_BASELINE_FAIL2BAN_JAIL_DIR/sshd.local"
+if security_baseline_write_fail2ban_sshd_jail >/dev/null 2>&1; then
+    jail_file="$SECURITY_BASELINE_FAIL2BAN_JAIL_DIR/sshd.local"
+    if grep -q '^maxretry = 3$' "$jail_file" &&
+        grep -q '^findtime = 300$' "$jail_file" &&
+        grep -q '^bantime = 300$' "$jail_file"; then
+        test_pass
+    else
+        test_fail "默认 jail 参数应为 300/300/3"
+    fi
+else
+    test_fail "写入默认 jail 配置失败"
+fi
+
+test_start "SSH 登录前提示 Banner 与 drop-in 配置生成"
+export SECURITY_BASELINE_SSH_BANNER_FILE="$SECURITY_BASELINE_ETC_DIR/ssh/user-manager-banner"
+export SECURITY_BASELINE_PAM_HOOK_FILE="$SECURITY_BASELINE_ETC_DIR/pam.d/user-manager-ssh-guard"
+export SECURITY_BASELINE_SSH_GUARD_STATE_DIR="$TEST_TMPDIR/ssh_guard_state"
+export SECURITY_BASELINE_SSH_GUARD_DRY_RUN=1
+if security_baseline_write_ssh_banner >/dev/null 2>&1 &&
+    [[ -f "$SECURITY_BASELINE_SSH_BANNER_FILE" ]] &&
+    grep -q '已失败3次，该IP将被封禁5分钟' "$SECURITY_BASELINE_SSH_BANNER_FILE" &&
+    grep -q "^Banner $SECURITY_BASELINE_SSH_BANNER_FILE$" "$SECURITY_BASELINE_SSHD_DROPIN_DIR/90-user-manager-banner.conf" &&
+    grep -q '^MaxAuthTries 3$' "$SECURITY_BASELINE_SSHD_DROPIN_DIR/90-user-manager-banner.conf"; then
+    test_pass
+else
+    test_fail "SSH Banner 或 drop-in 未按预期生成"
+fi
+
+test_start "SSH 密码连续失败 3 次返回封禁 5 分钟报错且在有效期内持续生效"
+base_ts=1700000000
+f1_out="$(security_baseline_ssh_guard_record_failure 203.0.113.55 "$base_ts" 2>&1)"
+rc1=$?
+f2_out="$(security_baseline_ssh_guard_record_failure 203.0.113.55 $((base_ts + 10)) 2>&1)"
+rc2=$?
+f3_out="$(security_baseline_ssh_guard_record_failure 203.0.113.55 $((base_ts + 20)) 2>&1)"
+rc3=$?
+chk_during="$(security_baseline_ssh_guard_check_ip 203.0.113.55 $((base_ts + 120)) 2>&1)"
+rc_during=$?
+chk_after="$(security_baseline_ssh_guard_check_ip 203.0.113.55 $((base_ts + 321)) 2>&1)"
+rc_after=$?
+
+if [[ $rc1 -eq 0 && $rc2 -eq 0 && $rc3 -ne 0 ]] &&
+    [[ "$f3_out" == "已失败3次，该IP将被封禁5分钟" ]] &&
+    [[ $rc_during -ne 0 && "$chk_during" == "已失败3次，该IP将被封禁5分钟" ]] &&
+    [[ $rc_after -eq 0 ]]; then
+    test_pass
+else
+    test_fail "3次失败封禁状态机异常: rc1=$rc1 rc2=$rc2 rc3=$rc3 f3='$f3_out' rc_during=$rc_during rc_after=$rc_after"
+fi
+
 cleanup_test_env
 
 test_suite_end

@@ -206,4 +206,82 @@ else
     test_fail "非法小时不应配置定时备份成功"
 fi
 
+test_suite_start "Backup Core - High Compression Archives & Integrity"
+
+comp_root="$TEST_TMPDIR/comp_backups"
+comp_home="$TEST_TMPDIR/comp_home_alice"
+mkdir -p "$comp_root" "$comp_home"
+printf 'important research dataset line 1\nimportant research dataset line 2\n' >"$comp_home/data.txt"
+BACKUP_ROOT="$comp_root"
+CHECKSUM_DIR="$comp_root/.checksums"
+
+id() { return 0; }
+get_user_home() { printf '%s\n' "$comp_home"; }
+confirm_action() { return 0; }
+record_user_event() { return 0; }
+priv_mkdir() { command mkdir "$@"; }
+priv_rm() { command rm "$@"; }
+priv_rsync() { command rsync "$@"; }
+priv_chown() { return 0; }
+
+test_start "manual_backup_user (zstd): 生成 .tar.zst 归档与 .sha256 校验"
+if command -v zstd >/dev/null 2>&1; then
+    if manual_backup_user "alice" "zstd" >/dev/null 2>&1; then
+        arc_file=$(find "$comp_root/alice" -maxdepth 1 -type f -name 'full_*.tar.zst' | head -n1)
+        cs_file="$CHECKSUM_DIR/alice/$(basename "$arc_file").sha256"
+        if [[ -n "$arc_file" && -s "$arc_file" && -f "$cs_file" ]] && verify_before_restore "$arc_file" >/dev/null 2>&1; then
+            test_pass
+        else
+            test_fail "zstd 归档或校验清单未正确生成/通过验证"
+        fi
+    else
+        test_fail "manual_backup_user zstd 执行失败"
+    fi
+else
+    test_skip "zstd 不可用"
+fi
+
+test_start "manual_backup_user (squashfs/cram): 生成高压缩只读镜像"
+if command -v mksquashfs >/dev/null 2>&1; then
+    if manual_backup_user "alice" "squashfs" >/dev/null 2>&1; then
+        sqfs_file=$(find "$comp_root/alice" -maxdepth 1 -type f -name 'full_*.sqfs' | head -n1)
+        if [[ -n "$sqfs_file" && -s "$sqfs_file" ]] && verify_before_restore "$sqfs_file" >/dev/null 2>&1; then
+            test_pass
+        else
+            test_fail "squashfs 归档或完整性检查失败"
+        fi
+    else
+        test_fail "manual_backup_user squashfs 执行失败"
+    fi
+else
+    test_skip "mksquashfs 不可用"
+fi
+
+test_start "restore_user_backup: 破坏内容并从 zstd 归档完整恢复"
+if command -v zstd >/dev/null 2>&1; then
+    arc_file=$(find "$comp_root/alice" -maxdepth 1 -type f -name 'full_*.tar.zst' | head -n1)
+    printf 'CORRUPTED\n' >"$comp_home/data.txt"
+    if restore_user_backup "alice" "$(basename "$arc_file")" >/dev/null 2>&1 &&
+        grep -q 'important research dataset line 1' "$comp_home/data.txt"; then
+        test_pass
+    else
+        test_fail "从 zstd 归档恢复失败"
+    fi
+else
+    test_skip "zstd 不可用"
+fi
+
+test_start "verify_before_restore: 篡改归档后必须拒绝恢复"
+if command -v zstd >/dev/null 2>&1; then
+    arc_file=$(find "$comp_root/alice" -maxdepth 1 -type f -name 'full_*.tar.zst' | head -n1)
+    printf 'tamper' >>"$arc_file"
+    if ! verify_before_restore "$arc_file" >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "篡改后的压缩归档不应通过校验"
+    fi
+else
+    test_skip "zstd 不可用"
+fi
+
 test_suite_end

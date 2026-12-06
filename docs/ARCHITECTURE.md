@@ -34,11 +34,9 @@
 - 日志、审计与报告
 - 系统维护与监控
 
-该项目更接近一个 **面向 Linux 服务器管理员的本地运维控制台**，而不是单一脚本工具。
+该项目更接近一个 **面向 Linux 服务器管理员的本地全屏运维控制台**（Bubble Tea Go TUI + Bash 业务内核），而非零散脚本集合。早期的 Web 控制台与只读快照/spool 链路已全面移除。
 
-2026-09 起，仓库在上述 Bash 本地控制台之外增加了 **Web 控制台**（`umweb`）。它是一个**非特权观察面**：提供认证、只读观测、审计查询、通知与非特权配置，但**不提供任何系统写操作**，因此不能替代 CLI/TUI 执行系统变更。Web 与 CLI/TUI 构成**双控制面**，二者之间不存在提权桥。边界定义见 [`docs/WEB_SECURITY_BOUNDARY.md`](WEB_SECURITY_BOUNDARY.md)。
-
-> 本文描述架构与能力边界。当前状态、实测数字与未完成项分别记录在 [`docs/STATUS.md`](STATUS.md) 与 [`docs/PROGRESS.md`](PROGRESS.md)，不在此重复。
+> 本文描述系统架构与职责分层。当前状态与回归实测见 [`docs/STATUS.md`](STATUS.md) 与 [`docs/PROGRESS.md`](PROGRESS.md)。
 
 ---
 
@@ -46,65 +44,40 @@
 
 ### 2.1 统一多用户运维入口
 
-将用户创建、删除、暂停、恢复、配额、资源限制、备份、审计等能力统一到一个管理系统中，减少管理员在多个命令和配置文件之间切换的成本。
+将用户创建、删除、暂停、恢复、配额、资源限制、高压缩备份、SSH 防爆破与审计统一到一个系统中，既可通过全屏 Bubble Tea TUI 操作，也可通过 `scripts/rl.sh` 统一命令行一键执行。
 
 ### 2.2 同时支持交互式与自动化场景
 
 项目同时提供：
 
-- 经典 CLI 菜单，适合普通终端交互；
-- 原生 Bash TUI，适合更直观的终端操作；
-- 独立 CLI 脚本，适合自动化任务、定时任务和外部脚本调用。
+- **Bubble Tea 全屏 TUI (`tui/`)**：基于 `github.com/charmbracelet/bubbletea` 构建的默认交互式控制面板；
+- **经典 CLI 菜单 (`user_manager.sh`)** 与 **Bash 回退 TUI (`tui_manager.sh --bash`)**；
+- **统一及独立 CLI (`scripts/rl.sh` / `scripts/rl-*.sh`)**：适合自动化、cron、CI 与 SSH 远端脚本调用。
 
 ### 2.3 复用业务核心能力
 
-CLI、TUI 和独立脚本入口尽量复用同一套 Core 业务模块，避免相同能力在多个入口重复实现。
+Bubble Tea TUI、经典 CLI 和统一命令行全部通过 `scripts/rl-*.sh` 与 `action_registry.sh` 复用同一套 Bash Core 业务模块，消除双写与逻辑分叉。
 
 ### 2.4 贴近系统原生命令
 
 项目直接封装 Linux 系统能力，例如：
 
-- `useradd` / `usermod` / `userdel`
-- `passwd`
-- `quota`
-- `systemd` / `systemctl`
-- `journalctl`
-- `rsync`
-- `ufw`
-- `fail2ban`
-
-### 2.5 双控制面职责分离
-
-系统写操作与只读观测分属两个控制面，职责不重叠：
-
-| 控制面 | 载体 | 运行身份 | 职责 |
-|---|---|---|---|
-| 特权管理面 | `run.sh`、`user_manager.sh`、`tui_manager.sh`、`scripts/rl-*.sh` | root 或受控 sudo 通道 | 一切需要特权的系统变更 |
-| 非特权观察面 | `web/backend`（服务进程 `umweb`）+ `web/frontend` | 普通系统用户 `umweb` | 认证、只读观测、审计查询、通知、非特权配置 |
-
-Web 不会因为某个操作“需要权限”而请求提权：这类操作在 Web 侧**不注册对应接口**，属于不存在的能力，而不是运行期被拒绝的分支。
+- `useradd` / `usermod` / `userdel` / `chpasswd`
+- `quota` / `setquota` / `repquota`
+- `systemd` / `systemctl` / `journalctl`
+- `rsync` / `zstd` / `mksquashfs` / `xz` / `tar`
+- `sshd` / `fail2ban` / `pam_exec` / `ufw`
 
 ---
 
-## 3. 交互入口
-
-项目提供四类主要入口。前三类是本机特权入口，第四类是非特权 Web 入口。
+## 3. 交互与 CLI 入口
 
 | 入口类型 | 文件 | 说明 |
 |---|---|---|
-| 统一入口 | `run.sh` | 默认启动经典 CLI；`--tui` 仅在支持全屏 ANSI 的交互终端启动 TUI，否则回退 CLI |
-| 经典 CLI 菜单 | `user_manager.sh` | noTUI/CLI 主菜单入口 |
-| 原生 Bash TUI | `tui_manager.sh` | 终端图形化菜单入口 |
-| 独立命令脚本 | `scripts/rl-*.sh` | 面向自动化、脚本化调用 |
-| Web 控制台 | `web/backend`、`web/frontend` | 非特权 HTTP 服务与单页应用；只读观测与非特权管理，不含系统写操作 |
-
-> Web 控制台不是第四个“等价入口”。它与前三个入口的权限模型不同：前三个在 root 或受控 sudo 通道下执行系统变更，Web 只能观察与配置自身数据。系统数据经只读快照进入 Web，详见 4.3。
->
-> 部署单元为 `etc/systemd/system/umweb.service`（用户 `umweb`，`nologin`）、`um-snapshot.service` 与 `um-snapshot.timer`（root 运行的只读采集器），以及 `etc/tmpfiles.d/user-manager-web.conf`（root 拥有的事件 spool 目录）。`etc/sudoers.d/user-manager.example` 中的 `%useradm` 规则属于特权管理面的改密包装器，**与 `umweb` 无关**。
-
-> 注意：当前 `run.sh` 默认进入 `user_manager.sh`。只有传入 `--tui` 时，才进入 `tui_manager.sh`。
->
-> 如果其他文档中存在“默认启动 TUI”的描述，应以 `run.sh` 的实际行为为准。
+| 统一主线入口 | `run.sh` | 交互式终端默认启动 Bubble Tea TUI；子命令直达 `scripts/rl.sh`；`--cli`/`--no-tui` 进入经典 CLI |
+| Bubble Tea TUI | `tui/` + `tui_manager.sh` | Go TUI 引擎（含自动缓存构建与 Bash TUI 回退） |
+| 经典 CLI 菜单 | `user_manager.sh` | 经典文本菜单入口（支持 `--weekly-report` / `--account-health-check`） |
+| 统一 CLI 分发器 | `scripts/rl.sh` / `scripts/rl-*.sh` | `doctor` / `user` / `backup` / `ssh` / `smb` / `quota` / `resource` / `audit` / `hosts` |
 
 ---
 
@@ -154,55 +127,16 @@ Linux 系统命令与文件
 上述分层只描述特权管理面。仓库同时包含一个**非特权观察面**，两者通过只读快照层单向解耦：
 
 ```text
- 管理员 ──CLI / TUI──>  A. 特权管理面（root 或受控 sudo）
-                        run.sh · user_manager.sh · tui_manager.sh
-                        scripts/rl-*.sh · action_registry.sh · *_core.sh
-                                     │ 写入系统与业务状态
-                                     v
-                        Linux 系统状态（用户 · 配额 · Samba · systemd · 日志）
-                                     │ 只读查询
-                                     v
-                        可信采集器（root，oneshot + timer）
-                        scripts/rl-snapshot.sh
-                        lib/snapshot_core.sh（契约）
-                        lib/snapshot_ops.sh（Ubuntu/Ops 分节）
-                                     │ 版本化 + 脱敏 + 原子落盘
-                                     v
-                        Snapshot Store（只读，root:umweb 0640）
-                        /var/lib/user-manager-web/snapshots
-                                     │ 只读
-                                     v
- 浏览器 ──HTTPS──>      B. 非特权观察面（umweb，普通用户）
-                        axum 路由 · capability RBAC · SQLite
-                        React / Vite / Ant Design 6 单页应用
-                                     │ 仅写自身 DB 与 secret
-                                     v
-                        /var/lib/user-manager-web
+ 管理员 ──TTY / CLI──>  run.sh
+                        ├─ 交互终端默认: tui_manager.sh -> Bubble Tea TUI (tui/bin/um-tui)
+                        ├─ --cli / --no-tui: user_manager.sh (经典交互向导)
+                        └─ 子命令直达: scripts/rl.sh -> scripts/rl-*.sh -> action_registry.sh -> *_core.sh
+                                                     │ root / 受控 sudo (priv_exec)
+                                                     v
+                                        Linux 系统状态（用户 · 配额 · 高压缩备份 · SSH/Fail2ban · Samba · systemd）
 ```
 
-两个控制面之间只有两条数据通路，且方向固定：
-
-| 通路 | 方向 | 形态 | 约束 |
-|---|---|---|---|
-| 快照 | root 写 → `umweb` 读 | `snapshots/*.json` | `umweb` 只读，不触发采集，不写回 |
-| 事件 spool | root 写 → `umweb` 读 | `events/*.json` | 仅 `user.created` / `user.disabled`，`umweb` 只读消费 |
-
-不存在反向通路：Web 无法写入系统、无法触发采集器、无法调用 CLI/TUI 的特权动作。
-
-### 4.4 不可动摇的 Web 安全边界
-
-以下是硬约束，由 `scripts/check_web_security.sh` 对 `web/backend/src` 做阻断式扫描，并接入 CI 与 Shell 回归：
-
-- **永不提权**：`umweb` 不使用 root/sudo/setuid/capability，不接触特权 socket；`umweb.service` 显式设置 `NoNewPrivileges=yes`、`CapabilityBoundingSet=`、`AmbientCapabilities=`，并以 `InaccessiblePaths` 屏蔽 docker、containerd、podman、systemd private 与 dbus 控制面 socket。
-- **不执行系统写操作**：不调用 `action_run` / `priv_exec` / `useradd` / `setquota` / `pdbedit`（写）/ `systemctl`（写）等写路径。
-- **不派生进程**：不 fork shell、bash、任意命令或任意 SSH。
-- **危险接口根本不存在**：users / SMB / hosts / system 的写路由**不注册**，因此命中返回 **404/405 而不是 403**。为保住该语义，CSRF/Origin 校验只挂在已注册的变更路由上，不作为全局中间件。
-- **系统数据只经只读快照观测**：Web 从不主动触发采集，也不写回快照。
-- **能力默认拒绝**：角色只有 `viewer` / `operator` / `web_admin`，不存在 owner/root/superadmin；Web 角色**不映射** Linux ACL。
-- **Secret 不进入可观测面**：TOTP secret 与企业微信 webhook 用 Web 独立 master key 加密存储；GET、日志、审计与错误响应均不回显明文；API Token 只存 SHA-256 hash。
-- **无 sudo 授权**：`umweb` 不出现在任何 sudoers 规则中。
-
-完整定义、快照信封 schema 与验收映射见 [`docs/WEB_SECURITY_BOUNDARY.md`](WEB_SECURITY_BOUNDARY.md)。
+> 注：早期 Web 控制台（`umweb`）、只读快照与 event spool 链路已取消移除，不再作为独立运行面存在。
 
 ---
 

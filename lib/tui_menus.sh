@@ -87,8 +87,8 @@ _TUI_MENU_STATUS_RIGHT["symlink"]="↑/↓ 导航  Enter 选择  q 返回"
 
 # SSH 与 Fail2ban
 _TUI_MENU_TITLE["ssh_fail2ban"]="SSH 与 Fail2ban"
-_TUI_MENU_ITEMS["ssh_fail2ban"]="SSH 安全基线摘要|最近认证失败|Fail2ban 状态|配置 sshd jail|列出全部 jails|返回上级"
-_TUI_MENU_WIDTH["ssh_fail2ban"]=52
+_TUI_MENU_ITEMS["ssh_fail2ban"]="SSH 安全基线摘要|最近认证失败|Fail2ban 状态|配置 sshd jail (3次/5分钟)|列出全部 jails|启用登录前警告+3次封禁策略|查看 SSH IP 封禁状态|解除指定 IP 封禁|返回上级"
+_TUI_MENU_WIDTH["ssh_fail2ban"]=56
 _TUI_MENU_STATUS_LEFT["ssh_fail2ban"]="SSH 与 Fail2ban"
 _TUI_MENU_STATUS_RIGHT["ssh_fail2ban"]="↑/↓ 导航  Enter 选择  q 返回"
 

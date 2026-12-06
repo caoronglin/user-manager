@@ -1,35 +1,32 @@
 # User Manager DeepWiki
 
-本项目是一个 Linux 多用户运维管理工具，聚焦用户生命周期管理、配额、备份、防火墙、审计、邮件与企业微信通知，以及运维自动化。业务内核是 Bash，运行时分成两个**权限等级完全不同**的控制面：特权 CLI/TUI 与非特权 Web 控制台 `umweb`。两者之间只有两条通路：系统状态经只读快照单向流向 Web，特权侧事件经 root event spool 单向流向 Web。
+本项目是一个 Linux 多用户运维管理工具，聚焦用户生命周期管理、配额、高压缩备份与校验、SSH 防爆破（登录前警告 + 3 次失败封禁 5 分钟）、防火墙、审计、邮件与企业微信通知以及运维自动化。交互前端全面升级为 **Go Bubble Tea 全屏 TUI**（`tui/`），业务内核由模块化 Bash 脚本承担，同时提供统一的 `scripts/rl.sh` 与独立 CLI（已全面移除 Web 与只读快照/spool 链路）。
 
-## 当前状态（2026-09）
+## 当前状态（已全面切换 Bubble Tea TUI，取消 Web）
 
-1. 双控制面成型。特权面是 `run.sh`（默认经典 CLI）、`--tui` 原生 TUI、`user_manager.sh` 后端和 14 个 `scripts/rl-*.sh` 独立 CLI；非特权面是 Rust Web 控制台 `umweb`。Web 不参与任何 Linux 系统变更。
-2. `run.sh` 默认进入经典 CLI；`--tui` 只在交互式、可光标寻址的 ANSI 终端启动 TUI，`TERM=dumb`、管道和不支持终端会安全回退 CLI。
-3. Action Registry 现有 29 个 action（18 `safe` / 11 `dangerous`；14 `both` / 15 `cli`），TUI 与经典 CLI 共用同一张表和同一套错误码约定（0 成功 / 1 参数 / 2 权限 / 3 运行时）。
-4. 只读快照层就位。`scripts/rl-snapshot.sh` 是可信 root 采集器，产出脱敏、版本化、原子写的 JSON 快照；`lib/snapshot_ops.sh` 覆盖 Ubuntu/Ops 摘要：系统信息、CPU/内存/PSI、文件系统与 inode、systemd、APT/reboot、AppArmor，单节不可用时降级而不整体失败。
-5. Web 控制面覆盖只读系统 API、logs/audit/reports、Web 自身用户与会话、API Token、通知 inbox 与企业微信投递。危险写接口**根本不存在**，命中即 404/405。
-6. 跨主机只读层不变：受信任 Inventory、Local/SSH Provider、纯本地 dry-run、系统/GPU 探测、固定远端白名单入口、版本化 KV 输出。
-7. 通知链路打通双向。root event spool（`user.created` / `user.disabled`）进入 Web inbox 后投递企业微信；Web 自身事件（`security.login_failed`、`security.token_revoked`、`snapshot.freshness_changed`）走独立 outbox/worker 与固定模板。
-8. 回归门禁分层且默认并行：P0 静态冒烟、P1 40 个行为套件、P2 性能基线（按需），另有独立的 Rust crate 与 Shell 安全门禁。
-9. 目录持续收敛：历史安装/修复脚本和 v2 兼容入口已清理；受管示例与安全说明位于 `etc/`、`docs/`，退役模块归档在 `archive/lib/`。
+1. **统一入口**：`bash run.sh` 在交互式终端默认启动 Bubble Tea 全屏 TUI（`tui_manager.sh` → `tui/bin/um-tui` / 缓存编译，无 Go 环境时自动回退至 Bash TUI）；`--cli` / `--no-tui` 切换经典 `user_manager.sh` 菜单；位置子命令直达 `scripts/rl.sh`（统一 CLI 分发器）。
+2. **SSH 登录前警告与 3 次失败封禁 5 分钟**：`lib/security_baseline_core.sh` + `scripts/rl-ssh-guard.sh` 提供 OpenSSH `Banner`（`/etc/ssh/user-manager-banner`）、`MaxAuthTries 3` drop-in、Fail2ban `sshd.local`（`300/300/3`）及单 IP 并发安全计数器，连续 3 次密码失败及封禁期内精确返回 `已失败3次，该IP将被封禁5分钟`。
+3. **高压缩备份与强校验契约**：`lib/backup_core.sh` + `lib/backup_verify.sh` 支持 `zstd` (`.tar.zst` 默认)、`squashfs` (`.sqfs`)、`cram` (`.cramfs`，缺 `mkfs.cramfs` 时自动降级 `squashfs`/`zstd`)、`xz` (`.tar.xz`) 与传统 `rsync` 目录增量；定时任务内置 `flock` 防重入锁并全部自动生成 `.sha256` 校验清单，恢复前强制校验。
+4. **Action Registry**：在原有 29 个 action 基础上新增 `users.info/disable/enable/passwd/delete`、`backup.status/verify`、`ssh.guard`、`ops.doctor`，TUI 与 CLI 共享同一契约。
+5. **跨主机只读层保留**：受信任 Inventory、Local/SSH Provider、纯本地 dry-run、系统/GPU 探测（`host_probe_core.sh`、`gpu_core.sh`）、固定远端白名单入口。
+6. **回归与门禁**：`cd tui && go vet ./... && go test -v ./...`、Shell 分级回归（P0 冒烟 + P1 行为套件 + P2 性能基线按需）、ShellCheck 与 `shfmt -d`。
 
 ## 入口与兼容策略
 
-- 推荐入口：`bash run.sh`（经典 CLI）
-- 条件 TUI：`bash run.sh --tui`
+- 默认 TUI 入口：`bash run.sh` 或 `bash run.sh --tui`
 - TUI 能力诊断：`bash tui_manager.sh --check-terminal`
-- 经典后端入口：`bash user_manager.sh`（薄编排，业务已下沉到 `lib/controller_user_*.sh`）
+- Bash 回退 TUI：`bash tui_manager.sh --bash`
+- 经典交互后端：`bash run.sh --cli` / `bash run.sh --no-tui` / `bash user_manager.sh`
+- 统一运维 CLI：`bash scripts/rl.sh <域> ...`（等价 `bash run.sh <域> ...`）
+- 运维体检：`bash run.sh doctor [--json]`
+- SSH 3 次失败守卫：`bash scripts/rl-ssh-guard.sh <subcmd>`
 - 跨主机只读 CLI：`bash scripts/rl-hosts.sh`
-- 快照采集器（需 root）：`bash scripts/rl-snapshot.sh`
-- Web 控制台：`cd web/backend && cargo run`（非特权，默认 `:8080`）
 - Action 清单：`bash scripts/rl-action-list.sh`
 
 说明：
 
-- 经典后端用于复用现有控制器与业务逻辑；SSH 主机层不接入 TUI，也不提供远程写操作。
-- 快照采集器由 root 运行，`umweb` 只读其产物；`umweb` 永不执行采集器，也永不加载 `lib/snapshot_*.sh`。
-- Web 与 CLI 不共享任何提权通路。需要 root 的操作永远是「Web 展示/记录申请 → 管理员在 CLI/TUI 执行 → Web 展示结果」。
+- `tui_manager.sh` 在交互式支持 ANSI 的终端优先编译/拉起 Bubble Tea TUI，按 `c` 可无缝切入经典交互向导并自动返回；`TERM=dumb` 或非交互会话严格退出并给出清晰诊断，不会静默失败。
+- Web 控制台（`web/`、`umweb`、`snapshot_*.sh`、`event_spool`）已全面下线移除。
 
 ## 关键架构
 

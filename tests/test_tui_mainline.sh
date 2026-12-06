@@ -10,11 +10,20 @@ source "$SCRIPT_DIR/test_framework.sh"
 
 test_suite_start "TUI Mainline"
 
-test_start "run.sh 默认进入 noTUI CLI（经典 user_manager.sh）"
-if grep -q 'exec bash user_manager.sh "\$@"' "$PROJECT_ROOT/run.sh"; then
+test_start "run.sh 默认在交互终端进入 Bubble Tea TUI 主线（保留 --cli 切换经典 CLI）"
+if grep -q 'exec bash tui_manager.sh' "$PROJECT_ROOT/run.sh" &&
+    grep -q 'exec bash user_manager.sh' "$PROJECT_ROOT/run.sh"; then
     test_pass
 else
-    test_fail "run.sh 默认未进入 user_manager.sh 经典 CLI"
+    test_fail "run.sh 未默认路由到 tui_manager.sh 或缺少 user_manager.sh CLI 兼容路由"
+fi
+
+test_start "tui_manager.sh 集成 Bubble Tea Go TUI 与 Bash 回退引擎"
+if [[ -f "$PROJECT_ROOT/tui/go.mod" && -f "$PROJECT_ROOT/tui/main.go" ]] &&
+    grep -q '_tui_resolve_bubbletea_bin' "$PROJECT_ROOT/tui_manager.sh"; then
+    test_pass
+else
+    test_fail "tui/ Bubble Tea 模块或 tui_manager.sh 调度缺失"
 fi
 
 test_start "run.sh 支持 --tui 显式进入 TUI 主线"
