@@ -1,3 +1,0 @@
-#!/bin/bash
-printf 'id %s\n' "$*" >> "$IDLOG"
-exec /usr/bin/id "$@"

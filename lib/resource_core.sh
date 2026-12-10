@@ -37,10 +37,22 @@ as_user() {
         msg_err "as_user: 用户名不能为空"
         return 1
     }
+    if [[ "$username" == "root" || "$username" == "0" ]]; then
+        msg_err "as_user: 禁止切换为 root 提权"
+        return 1
+    fi
+    if ! (LC_ALL=C; [[ "$username" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]); then
+        msg_err "as_user: 非法用户名: $username"
+        return 1
+    fi
     [[ $# -eq 0 ]] && {
         msg_err "as_user: 命令不能为空"
         return 1
     }
+    if [[ "$1" == -* ]]; then
+        msg_err "as_user: 拒绝以选项作为命令名: $1"
+        return 1
+    fi
 
     # 检查用户是否存在
     if ! id "$username" &>/dev/null; then
@@ -48,11 +60,18 @@ as_user() {
         return 1
     fi
 
-    # 执行命令
-    if [[ "${SUDO_NONINTERACTIVE:-0}" == "1" ]]; then
-        sudo -n -u "$username" "$@" 2>&1
+    # 执行命令（-- 阻止参数被 sudo 当作选项解析）
+    if command -v sudo &>/dev/null; then
+        if [[ "${SUDO_NONINTERACTIVE:-0}" == "1" ]]; then
+            sudo -n -u "$username" -- "$@" 2>&1
+        else
+            sudo -u "$username" -- "$@" 2>&1
+        fi
+    elif is_root && command -v runuser &>/dev/null; then
+        runuser -u "$username" -- "$@" 2>&1
     else
-        sudo -u "$username" "$@" 2>&1
+        msg_err "as_user: 无法切换到用户 $username 执行命令"
+        return 1
     fi
 }
 
@@ -383,6 +402,62 @@ rl_resource_user_slice_unit() {
     printf 'user-%s.slice\n' "$rl_uid"
 }
 
+# systemd.resource-control(5) cgroup v2 参数严格校验，防止 drop-in 指令注入与非法配置
+_rl_resource_valid_cpu_quota() {
+    local val="${1:-}"
+    [[ -z "$val" ]] && return 0
+    [[ "$val" =~ ^[0-9]+(\.[0-9]+)?%$ ]] || return 1
+    [[ ! "$val" =~ ^0+(\.0+)?%$ ]]
+}
+
+_rl_resource_valid_memory_spec() {
+    local val="${1:-}"
+    [[ -z "$val" || "$val" == "infinity" ]] && return 0
+    [[ "$val" =~ ^[1-9][0-9]*([KMGTP])?$ || "$val" =~ ^[0-9]+(\.[0-9]+)?%$ ]]
+}
+
+_rl_resource_valid_tasks_max() {
+    local val="${1:-}"
+    [[ -z "$val" || "$val" == "infinity" ]] && return 0
+    [[ "$val" =~ ^[1-9][0-9]*$ || "$val" =~ ^[0-9]+(\.[0-9]+)?%$ ]]
+}
+
+_rl_resource_valid_io_bandwidth() {
+    local val="${1:-}"
+    [[ -z "$val" ]] && return 0
+    [[ "$val" != *$'\n'* && "$val" != *$'\r'* && "$val" != *".."* ]] || return 1
+    [[ "$val" =~ ^/[a-zA-Z0-9_./-]+[[:space:]]+[1-9][0-9]*[KMGTP]?$ ]]
+}
+
+_rl_resource_validate_all_specs() {
+    local cpu="${1:-}" mem="${2:-}" mem_high="${3:-}" tasks="${4:-}" io_r="${5:-}" io_w="${6:-}"
+    if ! _rl_resource_valid_cpu_quota "$cpu"; then
+        msg_err "无效的 CPUQuota 参数（示例: 50%, 150%）: $cpu"
+        return 1
+    fi
+    if ! _rl_resource_valid_memory_spec "$mem"; then
+        msg_err "无效的 MemoryMax 参数（示例: 8G, 512M, infinity）: $mem"
+        return 1
+    fi
+    if ! _rl_resource_valid_memory_spec "$mem_high"; then
+        msg_err "无效的 MemoryHigh 参数: $mem_high"
+        return 1
+    fi
+    if ! _rl_resource_valid_tasks_max "$tasks"; then
+        msg_err "无效的 TasksMax 参数: $tasks"
+        return 1
+    fi
+    if ! _rl_resource_valid_io_bandwidth "$io_r"; then
+        msg_err "无效的 IOReadBandwidthMax 参数: $io_r"
+        return 1
+    fi
+    if ! _rl_resource_valid_io_bandwidth "$io_w"; then
+        msg_err "无效的 IOWriteBandwidthMax 参数: $io_w"
+        return 1
+    fi
+    return 0
+}
+
 rl_resource_apply_runtime_limits() {
     local rl_uid="$1" rl_cpu_quota="${2:-}" rl_memory_limit="${3:-}"
     local rl_unit
@@ -393,6 +468,8 @@ rl_resource_apply_runtime_limits() {
     rl_tasks_max="${USER_MANAGER_RESOURCE_TASKS_MAX:-${RL_RESOURCE_TASKS_MAX:-4096}}"
     rl_io_read_bandwidth_max="${USER_MANAGER_RESOURCE_IO_READ_BANDWIDTH_MAX:-${RL_RESOURCE_IO_READ_BANDWIDTH_MAX:-}}"
     rl_io_write_bandwidth_max="${USER_MANAGER_RESOURCE_IO_WRITE_BANDWIDTH_MAX:-${RL_RESOURCE_IO_WRITE_BANDWIDTH_MAX:-}}"
+
+    _rl_resource_validate_all_specs "$rl_cpu_quota" "$rl_memory_limit" "$rl_memory_high" "$rl_tasks_max" "$rl_io_read_bandwidth_max" "$rl_io_write_bandwidth_max" || return 1
 
     local -a rl_properties=(
         "CPUAccounting=yes"
@@ -497,6 +574,8 @@ configure_resource_limits() {
     rl_tasks_max="${USER_MANAGER_RESOURCE_TASKS_MAX:-${RL_RESOURCE_TASKS_MAX:-4096}}"
     rl_io_read_bandwidth_max="${USER_MANAGER_RESOURCE_IO_READ_BANDWIDTH_MAX:-${RL_RESOURCE_IO_READ_BANDWIDTH_MAX:-}}"
     rl_io_write_bandwidth_max="${USER_MANAGER_RESOURCE_IO_WRITE_BANDWIDTH_MAX:-${RL_RESOURCE_IO_WRITE_BANDWIDTH_MAX:-}}"
+
+    _rl_resource_validate_all_specs "$cpu_quota" "$memory_limit" "$rl_memory_high" "$rl_tasks_max" "$rl_io_read_bandwidth_max" "$rl_io_write_bandwidth_max" || return 1
 
     if ! {
         echo "[Slice]"

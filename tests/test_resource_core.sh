@@ -249,5 +249,17 @@ else
     test_fail "systemctl 成功时退出码退化: apply=$rl_apply_ok_rc reset=$rl_reset_ok_rc"
 fi
 
+
+test_start "安全审计：拒绝 systemd cgroup 属性换行注入与非法规格"
+if ! configure_resource_limits "$rl_test_uid" $'50%\nExecStart=/bin/sh' "1G" >/dev/null 2>&1 &&
+    ! configure_resource_limits "$rl_test_uid" "0%" "1G" >/dev/null 2>&1 &&
+    ! configure_resource_limits "$rl_test_uid" "50%" "1G;id" >/dev/null 2>&1 &&
+    ! configure_resource_limits "$rl_test_uid" "50%" "1G" "bad_tasks" >/dev/null 2>&1 &&
+    ! rl_resource_apply_runtime_limits "$rl_test_uid" "50%" $'1G\nCPUQuota=1%' >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "非法或含换行注入的资源规格未被拒绝"
+fi
+
 cleanup_test_env
 test_suite_end

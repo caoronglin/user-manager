@@ -1391,7 +1391,11 @@ main() {
     [[ "${USER_MANAGER_TUI_ENGINE:-auto}" == "bash" ]] && use_bash_fallback=1
 
     if ! tui_terminal_supported; then
-        printf '无法启动全屏 TUI（%s）。请使用 bash run.sh --no-tui，或在支持 ANSI 光标定位的交互终端中重试。\n' "$TUI_TERMINAL_REASON" >&2
+        if [[ ! -t 0 || ! -t 1 ]]; then
+            printf '无法启动全屏 TUI（%s），且当前非交互终端，无法回退到经典 CLI。请使用 bash run.sh --no-tui，或在支持 ANSI 光标定位的交互终端中重试。\n' "$TUI_TERMINAL_REASON" >&2
+        else
+            printf '无法启动全屏 TUI（%s）。请使用 bash run.sh --no-tui，或在支持 ANSI 光标定位的交互终端中重试。\n' "$TUI_TERMINAL_REASON" >&2
+        fi
         return 3
     fi
 

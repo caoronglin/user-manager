@@ -112,6 +112,23 @@ if [[ -z "${USER_MANAGER_BOOTSTRAP_LOADED:-}" ]]; then
                 "execution_plan.sh"
             )
             ;;
+        snapshot)
+            # 可信只读快照采集 profile：不加载 privilege.sh / action_registry.sh，严守只读边界。
+            modules=(
+                "common.sh"
+                "config.sh"
+                "env_core.sh"
+                "snapshot_core.sh"
+                "smb_core.sh"
+                "quota_core.sh"
+                "user_core.sh"
+                "resource_core.sh"
+                "gpu_core.sh"
+                "host_probe_core.sh"
+                "host_inventory.sh"
+                "audit_core.sh"
+            )
+            ;;
         tui)
             modules=(
                 "common.sh"

@@ -81,7 +81,13 @@ _um_config_https_base() {
 }
 
 DATA_BASE="${USER_MANAGER_DATA_BASE:-/mnt}"
-BACKUP_ROOT="${USER_MANAGER_BACKUP_ROOT:-/mnt/backup/rsnapshot}"
+if [[ -n "${USER_MANAGER_BACKUP_ROOT:-}" ]]; then
+    BACKUP_ROOT="$USER_MANAGER_BACKUP_ROOT"
+elif [[ -d "/mnt/backup/rsnapshot" ]]; then
+    BACKUP_ROOT="/mnt/backup/rsnapshot"
+else
+    BACKUP_ROOT="$DATA_DIR/backups"
+fi
 MANUAL_BACKUP="${USER_MANAGER_MANUAL_BACKUP:-$BACKUP_ROOT/manual}"
 DISABLED_USERS_FILE="${USER_MANAGER_DISABLED_USERS_FILE:-$DATA_DIR/disabled_users.txt}"
 USER_CREATION_LOG="${USER_MANAGER_USER_CREATION_LOG:-$DATA_DIR/created_users.txt}"
@@ -100,7 +106,19 @@ PASSWORD_ROTATE_LOG="${USER_MANAGER_PASSWORD_ROTATE_LOG:-$LOG_DIR/password_rotat
 SYSTEM_LOG="${USER_MANAGER_SYSTEM_LOG:-$LOG_DIR/system.log}"
 
 # === 磁盘配置 ===
-ALL_DISKS=(1 2 3 4 5 6 7)
+if [[ -n "${USER_MANAGER_ALL_DISKS:-}" ]]; then
+    read -r -a ALL_DISKS <<<"${USER_MANAGER_ALL_DISKS//,/ }"
+else
+    ALL_DISKS=()
+    if [[ -d "$DATA_BASE" ]]; then
+        while IFS= read -r _um_dpath; do
+            [[ -n "$_um_dpath" ]] || continue
+            _um_dnum="${_um_dpath##*/data}"
+            _um_dnum="${_um_dnum#0}"
+            [[ "$_um_dnum" =~ ^[0-9]+$ ]] && ALL_DISKS+=("$_um_dnum")
+        done < <(find "$DATA_BASE" -maxdepth 1 -mindepth 1 -type d -regex '.*/data[0-9]+' 2>/dev/null | sort)
+    fi
+fi
 
 # === 资源配额配置 ===
 DEFAULT_CPU_QUOTA="${USER_MANAGER_DEFAULT_CPU_QUOTA:-50%}"

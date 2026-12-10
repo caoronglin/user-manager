@@ -141,4 +141,22 @@ else
     test_fail "报告邮件未走统一邮件后端，或仍调用 sendmail"
 fi
 
+
+test_start "rl-report.sh: TUI 原生报告输出纯文本 Markdown 且拒绝导出独立 HTML"
+rl_rep_tmp="$(mktemp -d)"
+rl_rep_md="$rl_rep_tmp/ops.md"
+rl_rep_html="$rl_rep_tmp/ops.html"
+rl_rep_sum="$(bash "$PROJECT_ROOT/scripts/rl-ops-center.sh" report-summary 2>/dev/null || true)"
+if [[ "$rl_rep_sum" == *"# 运维巡检报告"* ]] &&
+    [[ "$rl_rep_sum" != *"<!DOCTYPE html>"* ]] &&
+    bash "$PROJECT_ROOT/scripts/rl-ops-center.sh" report-export "$rl_rep_md" >/dev/null 2>&1 &&
+    [[ -f "$rl_rep_md" ]] &&
+    ! bash "$PROJECT_ROOT/scripts/rl-ops-center.sh" report-export "$rl_rep_html" >/dev/null 2>&1 &&
+    [[ ! -e "$rl_rep_html" ]]; then
+    test_pass
+else
+    test_fail "rl-report.sh 未输出预期 Markdown 报告或未拦截 HTML 导出"
+fi
+rm -rf "$rl_rep_tmp"
+
 test_suite_end

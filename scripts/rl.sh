@@ -30,6 +30,10 @@ rl_usage() {
   hosts ...                                集群主机批量探测
   actions ...                              动作注册表查询
   mail ...                                 邮件通知测试
+  report <summary|quota|resource|jobs|high-risk|audit|export> ...
+                                           TUI/终端原生运维报告（纯文本/Markdown）
+  gpu <status|presets|get|apply> ...       GPU 状态与预设调度策略
+  ops <subcmd> ...                         定时任务/备份策略/网络防火墙/高危审计
   -h, --help                               显示此帮助
 EOF
 }
@@ -118,6 +122,19 @@ audit)
     ;;
 hosts)
     exec bash "$rl_script_dir/rl-hosts.sh" "$@"
+    ;;
+report)
+    sub="${1:-summary}"
+    [[ $# -gt 0 ]] && shift
+    exec bash "$rl_script_dir/rl-ops-center.sh" "report-${sub#--}" "$@"
+    ;;
+gpu)
+    sub="${1:-status}"
+    [[ $# -gt 0 ]] && shift
+    exec bash "$rl_script_dir/rl-ops-center.sh" "gpu-${sub#--}" "$@"
+    ;;
+ops)
+    exec bash "$rl_script_dir/rl-ops-center.sh" "$@"
     ;;
 actions)
     exec bash "$rl_script_dir/rl-action-list.sh" "$@"

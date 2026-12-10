@@ -176,7 +176,7 @@ USER_CONFIG_FILE="$original_config"
 # ------------------------------------------------------------
 
 test_start "get_user_home: 获取当前用户主目录"
-home=$(get_user_home "$USER" 2>/dev/null || echo "")
+home=$(get_user_home "${USER:-$(id -un)}" 2>/dev/null || echo "")
 if [[ -n "$home" && "$home" == "$HOME" ]]; then
     test_pass
 else
@@ -465,7 +465,7 @@ msg_err() { return 0; }
 msg_ok() { return 0; }
 
 test_start "disable_user_account: 拒绝 root、当前用户和系统 UID 用户"
-old_user_for_disable="$USER"
+old_user_for_disable="${USER:-$(id -un)}"
 USER="bob"
 if ! disable_user_account root "maint" "permanent" >/dev/null 2>&1 &&
     ! disable_user_account bob "maint" "permanent" >/dev/null 2>&1 &&

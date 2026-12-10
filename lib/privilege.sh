@@ -65,7 +65,7 @@ else
 
         # 磁盘配额命令 - 需要 admin 级别
         ["setquota"]="$ACL_LEVEL_ADMIN"
-        ["edquota"]="$ACL_LEVEL_ADMIN"
+        # edquota 已从白名单移除（GTFOBins $EDITOR 提权风险，全仓使用非交互 setquota）
         ["repquota"]="$ACL_LEVEL_ADMIN"
 
         # 备份命令 - 需要 admin 级别
@@ -92,7 +92,7 @@ else
         ["kill"]="$ACL_LEVEL_ADMIN"
         ["pkill"]="$ACL_LEVEL_ADMIN"
         ["killall"]="$ACL_LEVEL_ADMIN"
-        ["visudo"]="$ACL_LEVEL_ROOT"
+        # visudo 已从白名单移除（GTFOBins $EDITOR 提权风险，无生产调用方）
 
         # 硬件信息命令 - 需要 admin 级别
         ["dmidecode"]="$ACL_LEVEL_ADMIN"
@@ -112,11 +112,92 @@ else
     # 核心特权执行函数
     # ============================================================
 
+    # 校验特权命令路径是否可信，防止 /tmp/evil/mkdir 路径伪造绕过白名单
+    _priv_is_trusted_cmd_path() {
+        local cmd="$1"
+        [[ -n "$cmd" ]] || return 1
+        # 拒绝以选项开头的命令名（防 sudo 参数注入）
+        [[ "$cmd" == -* ]] && return 1
+        # 裸命令名交由系统 PATH 解析
+        if [[ "$cmd" != */* ]]; then
+            return 0
+        fi
+        # 拒绝路径穿越
+        [[ "$cmd" == *".."* ]] && return 1
+        # 允许显式受信任的专用 chpasswd wrapper
+        if [[ "$cmd" == "$rl_chpasswd_wrapper" ]]; then
+            return 0
+        fi
+        # 仅允许系统受信二进制目录的绝对路径
+        case "$cmd" in
+        /usr/sbin/* | /usr/bin/* | /sbin/* | /bin/*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+        esac
+    }
+
+    # 规范化用于高危路径校验的参数（去尾斜杠，保留根 /）
+    _priv_norm_path() {
+        local p="$1"
+        while [[ "$p" == */ && "$p" != "/" ]]; do
+            p="${p%/}"
+        done
+        printf '%s' "$p"
+    }
+
+    # 校验高危特权命令参数，阻断灾难性删除、凭据文件篡改及 sed 命令执行
+    _priv_validate_args() {
+        local base_cmd="$1"
+        shift
+        local arg norm_arg
+        case "$base_cmd" in
+        rm | rmdir)
+            for arg in "$@"; do
+                [[ "$arg" == "--" || "$arg" == -* ]] && continue
+                norm_arg="$(_priv_norm_path "$arg")"
+                case "$norm_arg" in
+                "/" | "/bin" | "/boot" | "/dev" | "/etc" | "/home" | "/lib" | "/lib64" | "/mnt" | "/opt" | "/proc" | "/root" | "/run" | "/sbin" | "/srv" | "/sys" | "/usr" | "/var" |                 "/etc/passwd" | "/etc/shadow" | "/etc/gshadow" | "/etc/group" | "/etc/sudoers")
+                    msg_err "priv_exec: 拒绝高危删除目标路径: $arg"
+                    return 1
+                    ;;
+                esac
+            done
+            ;;
+        tee | mv | cp | chmod | chown | chgrp | ln | touch | sed)
+            for arg in "$@"; do
+                [[ "$arg" == "--" || "$arg" == -* ]] && continue
+                norm_arg="$(_priv_norm_path "$arg")"
+                case "$norm_arg" in
+                "/etc/shadow" | "/etc/gshadow" | "/etc/sudoers" | "/etc/passwd")
+                    msg_err "priv_exec: 拒绝通过 ${base_cmd} 直接操作高敏系统凭据文件: $arg"
+                    return 1
+                    ;;
+                esac
+            done
+            if [[ "$base_cmd" == "sed" ]]; then
+                for arg in "$@"; do
+                    # 阻断 GNU sed 命令执行标志（如 s/.../.../e 或 ;e）
+                    if [[ "$arg" =~ (^|[;/])e([[:space:]]|$) ]] || [[ "$arg" =~ /e[[:alnum:]]*$ ]]; then
+                        msg_err "priv_exec: 拒绝包含命令执行标志的 sed 表达式"
+                        return 1
+                    fi
+                done
+            fi
+            ;;
+        esac
+        return 0
+    }
+
     # 检查命令是否在白名单中
     # 用法：priv_check_whitelist <command>
     # 返回：0 如果在白名单，1 如果不在
     priv_check_whitelist() {
         local cmd="$1"
+        _priv_is_trusted_cmd_path "$cmd" || return 1
+
         local base_cmd
         base_cmd=$(basename "$cmd")
 
@@ -178,6 +259,17 @@ else
         if [[ "$current_level" -gt "$required_level" ]]; then
             msg_err "Insufficient privileges for '$cmd'. Required level: $required_level, Current: $current_level"
             acl_audit_log "PRIV_DENIED" "$cmd" "DENIED" "Insufficient privileges: required=$required_level, current=$current_level"
+            return 1
+        fi
+
+        # 高危参数与目标路径安全校验
+        local base_cmd
+        base_cmd=$(basename "$cmd")
+        if [[ -n "${PRIV_CMD_ALIASES[$base_cmd]:-}" ]]; then
+            base_cmd="${PRIV_CMD_ALIASES[$base_cmd]}"
+        fi
+        if ! _priv_validate_args "$base_cmd" "$@"; then
+            acl_audit_log "PRIV_DENIED" "$cmd $*" "DENIED" "Dangerous arguments or protected target path"
             return 1
         fi
 

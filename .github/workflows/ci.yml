@@ -49,13 +49,15 @@ jobs:
           go-version: '1.22'
           cache-dependency-path: tui/go.sum
 
-      - name: Vet and Test TUI
+      - name: Vet and Race Test TUI
         run: |
           go vet ./...
-          go test -v ./...
+          go test -race -v ./...
 
-      - name: Build TUI binary
-        run: go build -o bin/um-tui .
+      - name: Cross-Build TUI binaries (linux/amd64 & linux/arm64)
+        run: |
+          GOOS=linux GOARCH=amd64 go build -o bin/um-tui-amd64 .
+          GOOS=linux GOARCH=arm64 go build -o bin/um-tui-arm64 .
 
   test:
     name: Run Tests
@@ -219,3 +221,20 @@ jobs:
             exit 1
           fi
           echo "== shfmt -d summary: checked=$checked, needs-format=$unclean =="
+
+  vm-security-smoke-ablation:
+    name: Security / Permission / Smoke / Ablation Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+          cache-dependency-path: tui/go.sum
+
+      - name: Run VM Full Suite (Security, Permission, Smoke, Ablation)
+        run: |
+          chmod +x tests/run_vm_full_suite.sh
+          bash tests/run_vm_full_suite.sh

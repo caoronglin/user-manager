@@ -43,12 +43,16 @@ _systemd_timer_normalize_base_name() {
 
     name="${name%.timer}"
     name="${name%.service}"
+    if [[ "$name" == *".."* || ! "$name" =~ ^[a-zA-Z0-9._@-]+$ ]]; then
+        _systemd_timer_msg_err "非法的 systemd unit 名称: $name"
+        return 1
+    fi
     printf '%s\n' "$name"
 }
 
 _systemd_timer_require_profile() {
     case "${1:-}" in
-    weekly-report | account-health-check)
+    weekly-report | account-health-check | backup-nightly | quota-audit)
         return 0
         ;;
     esac
@@ -61,6 +65,8 @@ _systemd_timer_profile_service_description() {
     case "$1" in
     weekly-report) printf '%s\n' 'Managed User Weekly Report' ;;
     account-health-check) printf '%s\n' 'Managed User Account Health Check' ;;
+    backup-nightly) printf '%s\n' 'Managed User Nightly Backup & Verify' ;;
+    quota-audit) printf '%s\n' 'Managed User Daily Quota & Audit Check' ;;
     esac
 }
 
@@ -75,6 +81,12 @@ _systemd_timer_profile_service_exec_start() {
     account-health-check)
         printf "/bin/bash %q --account-health-check\n" "$manager_entry"
         ;;
+    backup-nightly)
+        printf "/bin/bash %q --all\n" "$(dirname "$manager_entry")/scripts/rl-backup-run.sh"
+        ;;
+    quota-audit)
+        printf "/bin/bash %q report-summary\n" "$(dirname "$manager_entry")/scripts/rl-ops-center.sh"
+        ;;
     esac
 }
 
@@ -82,6 +94,8 @@ _systemd_timer_profile_timer_description() {
     case "$1" in
     weekly-report) printf '%s\n' 'Weekly schedule for managed user report' ;;
     account-health-check) printf '%s\n' 'Daily schedule for managed user account health check' ;;
+    backup-nightly) printf '%s\n' 'Nightly schedule for managed user backup and SHA256 verify' ;;
+    quota-audit) printf '%s\n' 'Daily schedule for quota health and audit summary' ;;
     esac
 }
 
@@ -89,6 +103,8 @@ _systemd_timer_profile_on_calendar() {
     case "$1" in
     weekly-report) printf '%s\n' 'weekly' ;;
     account-health-check) printf '%s\n' 'daily' ;;
+    backup-nightly) printf '%s\n' '*-*-* 02:30:00' ;;
+    quota-audit) printf '%s\n' '*-*-* 06:00:00' ;;
     esac
 }
 
@@ -96,6 +112,8 @@ _systemd_timer_profile_randomized_delay() {
     case "$1" in
     weekly-report) printf '%s\n' '30m' ;;
     account-health-check) printf '%s\n' '15m' ;;
+    backup-nightly) printf '%s\n' '20m' ;;
+    quota-audit) printf '%s\n' '10m' ;;
     esac
 }
 
@@ -114,6 +132,10 @@ systemd_timer_generate_service_unit() {
 
     if [[ -z "$unit_name" || -z "$description" || -z "$exec_start" ]]; then
         _systemd_timer_msg_err "生成 service unit 缺少必要参数"
+        return 1
+    fi
+    if [[ "$unit_name$description$exec_start" == *$'\n'* || "$unit_name$description$exec_start" == *$'\r'* ]]; then
+        _systemd_timer_msg_err "service unit 参数包含非法换行符"
         return 1
     fi
 

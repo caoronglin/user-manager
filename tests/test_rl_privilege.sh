@@ -28,6 +28,9 @@ fi
 if [[ "${1:-}" == "-u" ]]; then
     shift 2
 fi
+if [[ "${1:-}" == "--" ]]; then
+    shift
+fi
 "$@"
 EOS
 chmod +x "$rl_stub_dir/sudo"
@@ -321,7 +324,7 @@ priv_sudo() {
 }
 id() { [[ "${1:-}" == "alice" ]]; }
 if as_user alice true >/dev/null 2>&1 &&
-    grep -q "sudo -u alice true" "$rl_sudo_log" &&
+    grep -q "sudo -u alice -- true" "$rl_sudo_log" &&
     ! grep -q "priv_sudo" "$rl_cmd_log"; then
     test_pass
 else

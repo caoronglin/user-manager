@@ -342,6 +342,11 @@ security_baseline_write_ssh_banner() {
     local banner_file="${1:-$SECURITY_BASELINE_SSH_BANNER_FILE}"
     local dropin_file="$SECURITY_BASELINE_SSHD_DROPIN_DIR/90-user-manager-banner.conf"
 
+    if [[ ! "$banner_file" =~ ^/[a-zA-Z0-9_./-]+$ || "$banner_file" == *".."* ]]; then
+        _security_baseline_msg_err "无效的 SSH Banner 路径: $banner_file"
+        return 1
+    fi
+
     _security_baseline_write_text "$banner_file" \
         '====================================================================' \
         '[SSH 安全登录前警告 / SSH PRE-LOGIN SECURITY WARNING]' \
@@ -361,6 +366,7 @@ security_baseline_write_ssh_banner() {
     printf '%s\n' "$dropin_file"
 }
 
+# shellcheck disable=SC2120
 security_baseline_configure_ssh_banner() {
     local banner_file="${1:-$SECURITY_BASELINE_SSH_BANNER_FILE}"
     security_baseline_write_ssh_banner "$banner_file" >/dev/null || return 1
@@ -387,9 +393,21 @@ security_baseline_configure_ssh_banner() {
 _security_baseline_ssh_guard_sanitize_ip() {
     local ip="${1:-}"
     [[ -n "$ip" ]] || return 1
-    [[ "$ip" =~ ^[0-9A-Fa-f.:%]+$ ]] || return 1
-    [[ "$ip" != *".."* ]] || return 1
-    printf '%s' "${ip//:/_}"
+    # 严格校验 IPv4 或 IPv6，拒绝单点 '.'、前导/尾随点、% 或路径遍历形态
+    if [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+        local o1 o2 o3 o4
+        IFS='.' read -r o1 o2 o3 o4 <<<"$ip"
+        if ((10#$o1 <= 255 && 10#$o2 <= 255 && 10#$o3 <= 255 && 10#$o4 <= 255)); then
+            printf '%s' "$ip"
+            return 0
+        fi
+        return 1
+    fi
+    if [[ "$ip" == *:* && "$ip" =~ ^[0-9A-Fa-f:]+$ && "$ip" != *":::"* ]]; then
+        printf '%s' "${ip//:/_}"
+        return 0
+    fi
+    return 1
 }
 
 _security_baseline_ssh_guard_now() {
@@ -448,8 +466,13 @@ _security_baseline_ssh_guard_write_state() {
     local state_file="$1"
     local banned_until="$2"
     shift 2
+    if [[ -L "$state_file" ]]; then
+        _security_baseline_msg_err "拒绝写入符号链接状态文件: $state_file"
+        return 1
+    fi
     local tmp_file
     tmp_file=$(mktemp "${state_file}.tmp.XXXXXX") || return 1
+    chmod 600 "$tmp_file" 2>/dev/null || true
     {
         printf 'banned_until=%s\n' "$banned_until"
         local ts
@@ -506,7 +529,7 @@ security_baseline_ssh_guard_record_failure() {
     }
 
     local state_dir="$SECURITY_BASELINE_SSH_GUARD_STATE_DIR"
-    mkdir -p "$state_dir" || return 1
+    mkdir -p "$state_dir" && chmod 700 "$state_dir" || return 1
     local state_file="$state_dir/${safe_ip}.state"
     local lock_file="$state_dir/.guard.lock"
 
@@ -565,7 +588,16 @@ security_baseline_ssh_guard_record_success() {
     local ip="${1:-}"
     local safe_ip
     safe_ip=$(_security_baseline_ssh_guard_sanitize_ip "$ip") || return 1
-    rm -f -- "$SECURITY_BASELINE_SSH_GUARD_STATE_DIR/${safe_ip}.state" 2>/dev/null || true
+    local state_dir="$SECURITY_BASELINE_SSH_GUARD_STATE_DIR"
+    local lock_file="$state_dir/.guard.lock"
+    if [[ -d "$state_dir" ]] && command -v flock >/dev/null 2>&1; then
+        (
+            flock -x 9
+            rm -f -- "$state_dir/${safe_ip}.state" 2>/dev/null || true
+        ) 9>"$lock_file"
+    else
+        rm -f -- "$state_dir/${safe_ip}.state" 2>/dev/null || true
+    fi
     return 0
 }
 
@@ -576,7 +608,16 @@ security_baseline_ssh_guard_unban() {
         _security_baseline_msg_err "无效的源 IP: $ip"
         return 1
     }
-    rm -f -- "$SECURITY_BASELINE_SSH_GUARD_STATE_DIR/${safe_ip}.state" 2>/dev/null || true
+    local state_dir="$SECURITY_BASELINE_SSH_GUARD_STATE_DIR"
+    local lock_file="$state_dir/.guard.lock"
+    if [[ -d "$state_dir" ]] && command -v flock >/dev/null 2>&1; then
+        (
+            flock -x 9
+            rm -f -- "$state_dir/${safe_ip}.state" 2>/dev/null || true
+        ) 9>"$lock_file"
+    else
+        rm -f -- "$state_dir/${safe_ip}.state" 2>/dev/null || true
+    fi
     if [[ "${SECURITY_BASELINE_SSH_GUARD_DRY_RUN:-0}" != "1" ]] && command -v "$SECURITY_BASELINE_FAIL2BAN_CLIENT_BIN" >/dev/null 2>&1; then
         "$SECURITY_BASELINE_FAIL2BAN_CLIENT_BIN" set sshd unbanip "$ip" >/dev/null 2>&1 || true
     fi
@@ -697,7 +738,7 @@ validate_path_safety() {
 
     local in_allowed=false
     for dir in "${allowed_dirs[@]}"; do
-        if [[ "$real_path" == "$dir"* ]]; then
+        if [[ "$real_path" == "$dir" || "$real_path" == "$dir/"* ]]; then
             in_allowed=true
             break
         fi

@@ -236,3 +236,144 @@ gpu_snapshot_kv() {
     done
     printf 'end=1\n'
 }
+
+# ============================================================
+# 预设 GPU 管理与调度策略（支持用户级 CUDA_VISIBLE_DEVICES 隔离）
+# ============================================================
+: "${GPU_POLICY_DIR:=/etc/user-manager/gpu-policies}"
+
+gpu_list_presets() {
+    cat <<'GPUEOF'
+PRESET        GPU_VISIBILITY       适用场景
+shared        all                  共享全部 GPU，无独占隔离（教学/轻量推理）
+single-gpu    0 (或指定单卡)        绑定单张 GPU，防止任务跨卡抢占
+multi-gpu     0,1 (指定卡列表)     受控多卡并行训练
+cpu-only      none (空设备)        禁止使用 GPU，纯 CPU 计算账号
+GPUEOF
+}
+
+gpu_validate_preset_args() {
+    local username="${1:-}" preset="${2:-}" gpu_ids="${3:-}"
+    if [[ -z "$username" || ! "$username" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+        echo "错误: 非法用户名: $username" >&2
+        return 1
+    fi
+    case "$preset" in
+    shared | single-gpu | multi-gpu | cpu-only) ;;
+    *)
+        echo "错误: 不支持的 GPU 预设策略: $preset (可选: shared, single-gpu, multi-gpu, cpu-only)" >&2
+        return 1
+        ;;
+    esac
+    if [[ -n "$gpu_ids" && ! "$gpu_ids" =~ ^[0-9]+(,[0-9]+)*$ ]]; then
+        echo "错误: 非法 GPU 卡号列表: $gpu_ids (示例: 0 或 0,1)" >&2
+        return 1
+    fi
+    return 0
+}
+
+gpu_apply_user_preset() {
+    local username="${1:-}" preset="${2:-}" gpu_ids="${3:-}"
+    gpu_validate_preset_args "$username" "$preset" "$gpu_ids" || return 1
+
+    local cuda_val="" desc=""
+    case "$preset" in
+    shared)
+        cuda_val="all"
+        desc="共享全部 GPU"
+        ;;
+    single-gpu)
+        cuda_val="${gpu_ids:-0}"
+        cuda_val="${cuda_val%%,*}"
+        desc="单卡绑定 GPU ${cuda_val}"
+        ;;
+    multi-gpu)
+        cuda_val="${gpu_ids:-0,1}"
+        desc="多卡绑定 GPU ${cuda_val}"
+        ;;
+    cpu-only)
+        cuda_val=""
+        desc="禁用 GPU（纯 CPU）"
+        ;;
+    esac
+
+    mkdir -p "$GPU_POLICY_DIR" 2>/dev/null && chmod 755 "$GPU_POLICY_DIR" 2>/dev/null || {
+        if declare -F run_privileged >/dev/null 2>&1; then
+            run_privileged mkdir -p "$GPU_POLICY_DIR" && run_privileged chmod 755 "$GPU_POLICY_DIR" || return 1
+        else
+            return 1
+        fi
+    }
+
+    local policy_file="${GPU_POLICY_DIR}/${username}.env"
+    if [[ -L "$policy_file" ]]; then
+        echo "错误: 拒绝写入符号链接策略文件: $policy_file" >&2
+        return 1
+    fi
+
+    local content
+    content=$(cat <<POLICYEOF
+# Managed by user-manager gpu_core.sh
+GPU_POLICY_USER=${username}
+GPU_POLICY_PRESET=${preset}
+GPU_POLICY_DESC=${desc}
+GPU_POLICY_UPDATED=$(date '+%Y-%m-%d %H:%M:%S')
+POLICYEOF
+)
+    if [[ "$preset" == "shared" ]]; then
+        content+=$'\nunset CUDA_VISIBLE_DEVICES'
+    else
+        content+="$(printf '\nexport CUDA_VISIBLE_DEVICES="%s"' "$cuda_val")"
+    fi
+
+    local tmp_file
+    tmp_file="$(mktemp "${TMPDIR:-/tmp}/um-gpu-policy.XXXXXX")" || return 1
+    chmod 644 "$tmp_file"
+    printf '%s\n' "$content" >"$tmp_file"
+    if ! mv -f "$tmp_file" "$policy_file" 2>/dev/null; then
+        if declare -F run_privileged >/dev/null 2>&1; then
+            run_privileged tee "$policy_file" <"$tmp_file" >/dev/null || { rm -f "$tmp_file"; return 1; }
+            rm -f "$tmp_file"
+        else
+            rm -f "$tmp_file"
+            return 1
+        fi
+    fi
+
+    if declare -F audit_record_high_risk >/dev/null 2>&1; then
+        audit_record_high_risk "gpu.policy" "$username" "preset=${preset} cuda=${cuda_val:-none}" || true
+    fi
+    printf '已为用户 %s 应用 GPU 预设策略: %s (%s)
+' "$username" "$preset" "$desc"
+}
+
+gpu_get_user_policy() {
+    local username="${1:-}"
+    if [[ -z "$username" || ! "$username" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+        echo "错误: 非法用户名: $username" >&2
+        return 1
+    fi
+    local policy_file="${GPU_POLICY_DIR}/${username}.env"
+    if [[ -f "$policy_file" && ! -L "$policy_file" ]]; then
+        cat "$policy_file"
+    else
+        printf '用户 %s 未配置专属 GPU 策略（默认 shared 共享模式）
+' "$username"
+    fi
+}
+
+gpu_list_user_policies() {
+    if [[ ! -d "$GPU_POLICY_DIR" ]]; then
+        echo "(暂无用户级 GPU 调度策略)"
+        return 0
+    fi
+    local f found=0
+    for f in "$GPU_POLICY_DIR"/*.env; do
+        [[ -f "$f" && ! -L "$f" ]] || continue
+        found=1
+        awk -F= '/^GPU_POLICY_USER=/ {u=$2} /^GPU_POLICY_PRESET=/ {p=$2} /^GPU_POLICY_DESC=/ {d=$2} END {printf "%-16s %-12s %s
+", u, p, d}' "$f"
+    done
+    ((found == 0)) && echo "(暂无用户级 GPU 调度策略)"
+    return 0
+}

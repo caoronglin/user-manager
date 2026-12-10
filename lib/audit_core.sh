@@ -654,7 +654,7 @@ audit_query() {
         )
         # grep 的 1=无匹配（正常结果），≥2=查询失败；必须区分，
         # 否则 pipefail 会把“无结果”伪装成内部错误。
-        filtered=$(grep -E "$pattern" -- "$AUDIT_LOG_FILE") || filter_rc=$?
+        filtered=$(grep -E -e "$pattern" -- "$AUDIT_LOG_FILE") || filter_rc=$?
         case "$filter_rc" in
         0) ;;
         1)
@@ -740,3 +740,111 @@ init_audit_module() {
 
 # 执行初始化
 init_audit_module
+
+# ============================================================
+# 高危敏感操作记录与实时告警通知
+# ============================================================
+audit_is_high_risk_action() {
+    case "${1:-}" in
+    user.delete | user.password | user.sudo | quota.set | resource.limit | ssh.unban | ssh.policy | firewall.change | backup.purge | gpu.policy | timer.install | timer.remove)
+        return 0
+        ;;
+    esac
+    return 1
+}
+
+audit_high_risk_log_path() {
+    local dir="${HIGH_RISK_AUDIT_DIR:-${AUDIT_LOG_DIR:-/var/log/user-manager}}"
+    if [[ ! -w "$dir" && ! -w "$(dirname "$dir")" ]]; then
+        dir="${TMPDIR:-/tmp}/user-manager-audit"
+    fi
+    printf '%s/high_risk_audit.log
+' "$dir"
+}
+
+audit_record_high_risk() {
+    local action="${1:-unknown}"
+    local target="${2:-unknown}"
+    local detail="${3:-}"
+    local actor="${4:-${SUDO_USER:-${USER:-$(id -un 2>/dev/null || echo unknown)}}}"
+
+    local ts src_ip log_file log_dir lock_file line
+    ts="$(date '+%Y-%m-%d %H:%M:%S')"
+    src_ip="local"
+    if declare -F audit_source_ip >/dev/null 2>&1; then
+        src_ip="$(audit_source_ip 2>/dev/null || echo local)"
+    fi
+
+    # 清洗换行防止日志伪造 (CRLF / Log Forging)
+    action="${action//$'
+'/ }"
+    action="${action//$'
+'/ }"
+    target="${target//$'
+'/ }"
+    target="${target//$'
+'/ }"
+    detail="${detail//$'
+'/ }"
+    detail="${detail//$'
+'/ }"
+    actor="${actor//$'
+'/ }"
+    actor="${actor//$'
+'/ }"
+
+    log_file="$(audit_high_risk_log_path)"
+    log_dir="$(dirname "$log_file")"
+    mkdir -p "$log_dir" 2>/dev/null && chmod 700 "$log_dir" 2>/dev/null || true
+    if [[ -L "$log_file" ]]; then
+        echo "错误: 拒绝写入符号链接高危审计日志: $log_file" >&2
+        return 1
+    fi
+
+    line="${ts} | SEVERITY=HIGH_RISK | actor=${actor} | ip=${src_ip} | action=${action} | target=${target} | detail=${detail}"
+    lock_file="${log_file}.lock"
+    if command -v flock >/dev/null 2>&1; then
+        (
+            flock -w 3 200 || exit 0
+            umask 077
+            printf '%s
+' "$line" >>"$log_file"
+            chmod 600 "$log_file" 2>/dev/null || true
+        ) 200>"$lock_file"
+    else
+        umask 077
+        printf '%s
+' "$line" >>"$log_file"
+        chmod 600 "$log_file" 2>/dev/null || true
+    fi
+
+    # 同步写入主审计流
+    if declare -F audit_log >/dev/null 2>&1; then
+        audit_log "HIGH_RISK:${action}" "$target" "SUCCESS" "$detail" 2>/dev/null || true
+    fi
+
+    # 非阻塞触发告警通知（邮件 / 企微 Webhook，未配置时静默跳过）
+    if [[ "${HIGH_RISK_NOTIFY_DISABLED:-0}" != "1" ]]; then
+        local alert_msg="[高危敏感操作告警] 时间: ${ts} | 操作者: ${actor} (${src_ip}) | 动作: ${action} | 目标: ${target} | 详情: ${detail}"
+        if [[ -n "${HIGH_RISK_ALERT_EMAIL:-}" ]] && declare -F rl_mail_send >/dev/null 2>&1; then
+            rl_mail_send "$HIGH_RISK_ALERT_EMAIL" "[USER-MANAGER 高危告警] ${action} -> ${target}" "$alert_msg" 1 >/dev/null 2>&1 || true
+        fi
+        if [[ -n "${WECOM_WEBHOOK_URL:-}" ]] && declare -F rl_wecom_send_text >/dev/null 2>&1; then
+            rl_wecom_send_text "$alert_msg" >/dev/null 2>&1 || true
+        fi
+    fi
+    return 0
+}
+
+audit_query_high_risk() {
+    local limit="${1:-50}"
+    [[ "$limit" =~ ^[0-9]+$ ]] || limit=50
+    local log_file
+    log_file="$(audit_high_risk_log_path)"
+    if [[ ! -f "$log_file" || ! -s "$log_file" ]]; then
+        echo "暂无高危敏感操作记录 (日志路径: $log_file)"
+        return 0
+    fi
+    echo "=== 高危敏感操作审计记录 (最近 ${limit} 条) ==="
+    tail -n "$limit" "$log_file"
+}

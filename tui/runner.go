@@ -2,15 +2,107 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
+
+const (
+	defaultCommandTimeout = 30 * time.Second
+	longCommandTimeout    = 10 * time.Minute
+)
+
+var (
+	reUsername   = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	reQuotaSpec  = regexp.MustCompile(`^[1-9][0-9]*[KMGTkmgt]?$`)
+	reCPUQuota   = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?%$`)
+	reMemorySpec = regexp.MustCompile(`^([1-9][0-9]*[KMGTP]?|[0-9]+(\.[0-9]+)?%|infinity)$`)
+)
+
+// ValidateUsername enforces strict Linux username syntax and blocks option injection.
+func ValidateUsername(u string) error {
+	if !reUsername.MatchString(u) {
+		return fmt.Errorf("非法用户名 %q（需以小写字母或下划线开头，仅含小写字母/数字/_/-，最长32字符）", u)
+	}
+	return nil
+}
+
+// ValidateIP enforces strict IPv4/IPv6 parsing.
+func ValidateIP(ip string) error {
+	if net.ParseIP(strings.TrimSpace(ip)) == nil {
+		return fmt.Errorf("无效的 IP 地址: %q", ip)
+	}
+	return nil
+}
+
+// ValidateQuota enforces positive quota values such as 500G, 1T, 100M.
+func ValidateQuota(q string) error {
+	if !reQuotaSpec.MatchString(q) {
+		return fmt.Errorf("无效的配额格式 %q（示例: 500G, 1T, 100M）", q)
+	}
+	return nil
+}
+
+// ValidateCPUQuota enforces systemd CPUQuota= syntax (positive percentage, e.g. 50%, 150%).
+func ValidateCPUQuota(c string) error {
+	if !reCPUQuota.MatchString(c) {
+		return fmt.Errorf("无效的 CPU 配额 %q（示例: 50%%, 150%%）", c)
+	}
+	numStr := strings.TrimSuffix(c, "%")
+	v, err := strconv.ParseFloat(numStr, 64)
+	if err != nil || v <= 0 {
+		return fmt.Errorf("CPU 配额必须大于 0%%: %q", c)
+	}
+	return nil
+}
+
+// ValidateMemoryLimit enforces systemd MemoryMax= syntax (e.g. 8G, 512M, 50%, infinity).
+func ValidateMemoryLimit(mem string) error {
+	if !reMemorySpec.MatchString(mem) {
+		return fmt.Errorf("无效的内存限制 %q（示例: 8G, 512M, 50%%, infinity）", mem)
+	}
+	return nil
+}
+
+// ValidateHomeDir ensures an absolute path without traversal or control characters.
+func ValidateHomeDir(p string) error {
+	if !strings.HasPrefix(p, "/") || p == "/" || strings.HasSuffix(p, "/") {
+		return fmt.Errorf("主目录必须为完整绝对路径且不能以 / 结尾（示例: /home/alice）: %q", p)
+	}
+	if strings.Contains(p, "..") || strings.ContainsAny(p, " \t\r\n") {
+		return fmt.Errorf("主目录包含非法字符或相对路径段: %q", p)
+	}
+	for _, r := range p {
+		if r < 32 || r == 127 {
+			return fmt.Errorf("主目录包含控制字符")
+		}
+	}
+	return nil
+}
+
+// ValidateReason prevents newline/control character injection in reason strings.
+func ValidateReason(r string) error {
+	if len([]rune(r)) > 128 {
+		return errors.New("原因描述过长（最多 128 字符）")
+	}
+	for _, ch := range r {
+		if ch < 32 || ch == 127 {
+			return errors.New("原因描述不能包含换行或控制字符")
+		}
+	}
+	return nil
+}
 
 // Executor abstracts shell script invocation so the TUI can be thoroughly unit-tested offline.
 type Executor interface {
@@ -20,6 +112,7 @@ type Executor interface {
 
 type OSExecutor struct {
 	ProjectRoot string
+	Timeout     time.Duration
 }
 
 func resolveProjectRoot() string {
@@ -55,7 +148,24 @@ func (e OSExecutor) RunWithStdin(stdin string, args ...string) (string, string, 
 	if len(args) == 0 {
 		return "", "", errors.New("no script specified")
 	}
-	cmd := exec.Command("bash", args...)
+	timeout := e.Timeout
+	if timeout <= 0 {
+		timeout = defaultCommandTimeout
+	}
+	// Backups & verification may take longer than regular read commands.
+	if len(args) > 0 && strings.HasSuffix(args[0], "rl-backup-run.sh") {
+		for _, a := range args[1:] {
+			if a == "--verify" || a == "--format" {
+				timeout = longCommandTimeout
+				break
+			}
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, "bash", args...)
 	cmd.Dir = e.ProjectRoot
 	cmd.Env = append(os.Environ(),
 		"TERM=dumb",
@@ -69,6 +179,9 @@ func (e OSExecutor) RunWithStdin(stdin string, args ...string) (string, string, 
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
 	err := cmd.Run()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return outBuf.String(), errBuf.String(), fmt.Errorf("命令执行超时 (%s)", timeout)
+	}
 	return outBuf.String(), errBuf.String(), err
 }
 
@@ -112,6 +225,15 @@ type SSHSnapshot struct {
 	FailuresRaw string
 }
 
+type ProcMetrics struct {
+	Load        string
+	MemUsedGiB  float64
+	MemTotalGiB float64
+	MemPct      float64
+	Uptime      string
+	Summary     string
+}
+
 type Backend struct {
 	Root string
 	Exec Executor
@@ -120,7 +242,7 @@ type Backend struct {
 func NewBackend(root string) *Backend {
 	return &Backend{
 		Root: root,
-		Exec: OSExecutor{ProjectRoot: root},
+		Exec: OSExecutor{ProjectRoot: root, Timeout: defaultCommandTimeout},
 	}
 }
 
@@ -171,10 +293,97 @@ func (b *Backend) LoadUsers() ([]ManagedUser, error) {
 }
 
 func (b *Backend) LoadUserInfo(username string) string {
-	if strings.TrimSpace(username) == "" {
+	if ValidateUsername(username) != nil {
 		return ""
 	}
 	stdout, stderr, _ := b.Exec.Run(b.ScriptPath("scripts/rl-user-manage.sh"), "info", username)
+	return combineOut(stdout, stderr)
+}
+
+func (b *Backend) LoadUserQuota(username string) string {
+	if ValidateUsername(username) != nil {
+		return ""
+	}
+	// 优先调用双维度配额接口（配额计费 UID 归属 vs 目录实际占用含异属主文件）
+	dualOut, _, dualErr := b.Exec.Run(b.ScriptPath("scripts/rl-user-quota.sh"), "--dual", username)
+	if dualErr == nil {
+		parts := strings.Split(strings.TrimSpace(dualOut), ":")
+		if len(parts) >= 4 {
+			qUsed, e1 := strconv.ParseInt(parts[0], 10, 64)
+			qLimit, e2 := strconv.ParseInt(parts[1], 10, 64)
+			actBytes, e3 := strconv.ParseInt(parts[2], 10, 64)
+			forBytes, e4 := strconv.ParseInt(parts[3], 10, 64)
+			if e1 == nil && e2 == nil && e3 == nil && e4 == nil {
+				var lines []string
+				if qLimit > 0 {
+					pct := float64(qUsed) * 100 / float64(qLimit)
+					lines = append(lines, fmt.Sprintf("配额计费(UID): %s / %s  %s", formatBytes(qUsed), formatBytes(qLimit), renderProgressBar(pct, 12)))
+				} else {
+					lines = append(lines, fmt.Sprintf("配额计费(UID): %s / 未设上限", formatBytes(qUsed)))
+				}
+				lines = append(lines, fmt.Sprintf("目录实际占用:  %s", formatBytes(actBytes)))
+				if forBytes > 0 {
+					lines = append(lines, warnStyle.Render(fmt.Sprintf("⚠ 异属主文件占用: %s (不计入该账号 UID 配额)", formatBytes(forBytes))))
+				}
+				return strings.Join(lines, "\n  ")
+			}
+		}
+	}
+
+	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-user-quota.sh"), "--get", username)
+	if err != nil {
+		return "不可读 (" + firstLine(combineOut(stdout, stderr)) + ")"
+	}
+	parts := strings.Split(strings.TrimSpace(stdout), ":")
+	if len(parts) == 2 {
+		used, err1 := strconv.ParseInt(parts[0], 10, 64)
+		limit, err2 := strconv.ParseInt(parts[1], 10, 64)
+		if err1 == nil && err2 == nil {
+			if limit == 0 {
+				return fmt.Sprintf("已用 %s / 未设上限", formatBytes(used))
+			}
+			pct := float64(used) * 100 / float64(limit)
+			return fmt.Sprintf("已用 %s / 限额 %s  %s", formatBytes(used), formatBytes(limit), renderProgressBar(pct, 12))
+		}
+	}
+	return strings.TrimSpace(stdout)
+}
+
+func (b *Backend) LoadUserResource(username string) string {
+	if ValidateUsername(username) != nil {
+		return ""
+	}
+	sCfg, _, _ := b.Exec.Run(b.ScriptPath("scripts/rl-user-resource.sh"), "--get", username)
+	sEff, _, effErr := b.Exec.Run(b.ScriptPath("scripts/rl-user-resource.sh"), "--effective", username)
+	var lines []string
+	cfgTrim := strings.TrimSpace(sCfg)
+	if cfgTrim != "" && cfgTrim != ":" {
+		parts := strings.SplitN(cfgTrim, ":", 2)
+		cpu := nonEmpty(parts[0], "未限制")
+		mem := "未限制"
+		if len(parts) > 1 {
+			mem = nonEmpty(parts[1], "未限制")
+		}
+		lines = append(lines, fmt.Sprintf("Drop-in 配置: CPU=%s  内存=%s", cpu, mem))
+	} else {
+		lines = append(lines, "Drop-in 配置: 默认（未限制）")
+	}
+	if effErr == nil && strings.TrimSpace(sEff) != "" {
+		var effParts []string
+		for _, ln := range strings.Split(strings.TrimSpace(sEff), "\n") {
+			if strings.HasPrefix(ln, "TasksMax=") || strings.HasPrefix(ln, "EffectiveTasksMax=") || strings.HasPrefix(ln, "TasksCurrent=") {
+				effParts = append(effParts, ln)
+			}
+		}
+		if len(effParts) > 0 {
+			lines = append(lines, "systemd slice: "+strings.Join(effParts, "  "))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (b *Backend) LoadQuotaHealth() string {
+	stdout, stderr, _ := b.Exec.Run(b.ScriptPath("scripts/rl-user-quota.sh"), "--health")
 	return combineOut(stdout, stderr)
 }
 
@@ -191,6 +400,9 @@ func (b *Backend) LoadBackupList() string {
 func (b *Backend) LoadBackupUserStatus(username string) string {
 	if strings.TrimSpace(username) == "" {
 		return "请选择或输入用户名后查看备份历史。"
+	}
+	if err := ValidateUsername(username); err != nil {
+		return err.Error()
 	}
 	stdout, stderr, _ := b.Exec.Run(b.ScriptPath("scripts/rl-backup-run.sh"), "--status", username)
 	return combineOut(stdout, stderr)
@@ -243,12 +455,45 @@ func (b *Backend) LoadSSHSnapshot() SSHSnapshot {
 	return snap
 }
 
+func (b *Backend) LoadStorageVisual() string {
+	stdout, _, err := b.Exec.Run(b.ScriptPath("scripts/rl-user-quota.sh"), "--storage-tsv")
+	if err != nil || strings.TrimSpace(stdout) == "" {
+		return mutedStyle.Render("(暂无存储挂载数据)")
+	}
+	var lines []string
+	lines = append(lines, sectionTitleStyle.Render("磁盘存储空间与配额状态"))
+	lines = append(lines, mutedStyle.Render(fmt.Sprintf("%-8s %-14s %-18s %10s %10s  %s", "盘符", "挂载点", "使用率", "已用", "可用", "配额状态")))
+	for _, raw := range strings.Split(strings.TrimSpace(stdout), "\n") {
+		cols := strings.Split(raw, "\t")
+		if len(cols) < 8 {
+			continue
+		}
+		label, mp, state, qstate := cols[0], cols[1], cols[2], cols[7]
+		if state != "mounted" {
+			lines = append(lines, fmt.Sprintf("%-8s %-14s %-18s %10s %10s  %s",
+				label, truncateWidth(mp, 14), mutedStyle.Render("未挂载"), "-", "-", mutedStyle.Render("—")))
+			continue
+		}
+		used, _ := strconv.ParseInt(cols[4], 10, 64)
+		avail, _ := strconv.ParseInt(cols[5], 10, 64)
+		pct, _ := strconv.ParseFloat(cols[6], 64)
+		qBadge := renderStatusPill(qstate)
+		lines = append(lines, fmt.Sprintf("%-8s %-14s %s %10s %10s  %s",
+			label, truncateWidth(mp, 14), renderProgressBar(pct, 12), formatBytes(used), formatBytes(avail), qBadge))
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (b *Backend) LoadSMBStatus() string {
+	storageBlock := b.LoadStorageVisual()
 	s1, e1, _ := b.Exec.Run(b.ScriptPath("scripts/rl-smb-manage.sh"), "status")
 	s2, e2, _ := b.Exec.Run(b.ScriptPath("scripts/rl-smb-manage.sh"), "shares")
 	s3, e3, _ := b.Exec.Run(b.ScriptPath("scripts/rl-smb-manage.sh"), "list")
-	return fmt.Sprintf("[SMB 服务]\n%s\n\n[共享目录]\n%s\n\n[SMB 账号]\n%s",
-		combineOut(s1, e1), combineOut(s2, e2), combineOut(s3, e3))
+	return fmt.Sprintf("%s\n\n%s\n%s\n\n%s\n%s\n\n%s\n%s",
+		storageBlock,
+		sectionTitleStyle.Render("[SMB 服务]"), combineOut(s1, e1),
+		sectionTitleStyle.Render("[共享目录]"), combineOut(s2, e2),
+		sectionTitleStyle.Render("[SMB 账号]"), combineOut(s3, e3))
 }
 
 func (b *Backend) LoadLogs(tab int) string {
@@ -260,10 +505,12 @@ func (b *Backend) LoadLogs(tab int) string {
 		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "failures", "40")
 		return combineOut(s, e)
 	case 2:
-		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-action-list.sh"))
+		return b.LoadQuotaHealth()
+	case 3:
+		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-doctor.sh"))
 		return combineOut(s, e)
 	default:
-		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-doctor.sh"))
+		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "high-risk-audit", "60")
 		return combineOut(s, e)
 	}
 }
@@ -274,6 +521,9 @@ func (b *Backend) LoadActions() string {
 }
 
 func (b *Backend) RunBackup(username, format string) (string, error) {
+	if err := ValidateUsername(username); err != nil {
+		return err.Error(), err
+	}
 	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-backup-run.sh"), "--format", format, username)
 	return combineOut(stdout, stderr), err
 }
@@ -281,6 +531,9 @@ func (b *Backend) RunBackup(username, format string) (string, error) {
 func (b *Backend) VerifyBackups(username string) (string, error) {
 	args := []string{b.ScriptPath("scripts/rl-backup-run.sh"), "--verify"}
 	if strings.TrimSpace(username) != "" {
+		if err := ValidateUsername(username); err != nil {
+			return err.Error(), err
+		}
 		args = append(args, username)
 	}
 	stdout, stderr, err := b.Exec.Run(args...)
@@ -288,16 +541,25 @@ func (b *Backend) VerifyBackups(username string) (string, error) {
 }
 
 func (b *Backend) SSHRecordFailure(ip string) (string, error) {
+	if err := ValidateIP(ip); err != nil {
+		return err.Error(), err
+	}
 	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "record-failure", ip)
 	return combineOut(stdout, stderr), err
 }
 
 func (b *Backend) SSHCheckIP(ip string) (string, error) {
+	if err := ValidateIP(ip); err != nil {
+		return err.Error(), err
+	}
 	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "check", ip)
 	return combineOut(stdout, stderr), err
 }
 
 func (b *Backend) SSHUnbanIP(ip string) (string, error) {
+	if err := ValidateIP(ip); err != nil {
+		return err.Error(), err
+	}
 	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "unban", ip)
 	return combineOut(stdout, stderr), err
 }
@@ -308,30 +570,60 @@ func (b *Backend) SSHConfigurePolicy() (string, error) {
 }
 
 func (b *Backend) UserDisable(username, reason string) (string, error) {
+	if err := ValidateUsername(username); err != nil {
+		return err.Error(), err
+	}
+	if err := ValidateReason(reason); err != nil {
+		return err.Error(), err
+	}
 	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-user-manage.sh"), "disable", username, "--reason", reason)
 	return combineOut(stdout, stderr), err
 }
 
 func (b *Backend) UserEnable(username string) (string, error) {
+	if err := ValidateUsername(username); err != nil {
+		return err.Error(), err
+	}
 	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-user-manage.sh"), "enable", username)
 	return combineOut(stdout, stderr), err
 }
 
 func (b *Backend) UserSetPassword(username, newPass string) (string, error) {
+	if err := ValidateUsername(username); err != nil {
+		return err.Error(), err
+	}
+	if strings.ContainsAny(newPass, "\r\n") || len(newPass) < 8 {
+		err := errors.New("密码长度至少 8 位且不能包含换行符")
+		return err.Error(), err
+	}
 	stdout, stderr, err := b.Exec.RunWithStdin(newPass+"\n", b.ScriptPath("scripts/rl-user-manage.sh"), "passwd", username)
 	return combineOut(stdout, stderr), err
 }
 
+// UserCreate passes password via stdin (--password-stdin) so it never appears in process argv / ps aux.
 func (b *Backend) UserCreate(username, password, homeDir string, miniforge bool) (string, error) {
-	args := []string{b.ScriptPath("scripts/rl-user-create.sh"), username, password, homeDir}
+	if err := ValidateUsername(username); err != nil {
+		return err.Error(), err
+	}
+	if strings.ContainsAny(password, "\r\n") || len(password) < 8 {
+		err := errors.New("密码长度至少 8 位且不能包含换行符")
+		return err.Error(), err
+	}
+	if err := ValidateHomeDir(homeDir); err != nil {
+		return err.Error(), err
+	}
+	args := []string{b.ScriptPath("scripts/rl-user-create.sh"), username, "--password-stdin", homeDir}
 	if miniforge {
 		args = append(args, "--miniforge")
 	}
-	stdout, stderr, err := b.Exec.Run(args...)
+	stdout, stderr, err := b.Exec.RunWithStdin(password+"\n", args...)
 	return combineOut(stdout, stderr), err
 }
 
 func (b *Backend) UserDelete(username string, backupFirst bool) (string, error) {
+	if err := ValidateUsername(username); err != nil {
+		return err.Error(), err
+	}
 	args := []string{b.ScriptPath("scripts/rl-user-manage.sh"), "delete", username, "--yes"}
 	if backupFirst {
 		args = append(args, "--backup")
@@ -341,11 +633,26 @@ func (b *Backend) UserDelete(username string, backupFirst bool) (string, error) 
 }
 
 func (b *Backend) UserSetQuota(username, quota string) (string, error) {
+	if err := ValidateUsername(username); err != nil {
+		return err.Error(), err
+	}
+	if err := ValidateQuota(quota); err != nil {
+		return err.Error(), err
+	}
 	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-user-quota.sh"), "--set", username, quota)
 	return combineOut(stdout, stderr), err
 }
 
 func (b *Backend) UserSetResource(username, cpu, mem string) (string, error) {
+	if err := ValidateUsername(username); err != nil {
+		return err.Error(), err
+	}
+	if err := ValidateCPUQuota(cpu); err != nil {
+		return err.Error(), err
+	}
+	if err := ValidateMemoryLimit(mem); err != nil {
+		return err.Error(), err
+	}
 	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-user-resource.sh"), "--set", username, cpu, mem)
 	return combineOut(stdout, stderr), err
 }
@@ -363,12 +670,121 @@ func combineOut(stdout, stderr string) string {
 	}
 }
 
-func readProcSummary() string {
+func firstLine(s string) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.IndexByte(s, '\n'); idx >= 0 {
+		return strings.TrimSpace(s[:idx])
+	}
+	return s
+}
+
+func (b *Backend) LoadReport(tab int) string {
+	sub := "report-summary"
+	switch tab {
+	case 1:
+		sub = "report-quota"
+	case 2:
+		sub = "report-resource"
+	case 3:
+		sub = "report-audit"
+	case 4:
+		sub = "report-jobs"
+	}
+	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), sub)
+	out := combineOut(stdout, stderr)
+	if strings.TrimSpace(out) == "" && err != nil {
+		return "报告生成失败: " + err.Error()
+	}
+	return out
+}
+
+func (b *Backend) ExportReportMarkdown() (string, error) {
+	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "report-export")
+	return combineOut(stdout, stderr), err
+}
+
+func (b *Backend) LoadGPUStatus() string {
+	s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "gpu-status")
+	return combineOut(s, e)
+}
+
+func (b *Backend) ApplyGPUPreset(username, preset, gpuIDs string) (string, error) {
+	if err := ValidateUsername(username); err != nil {
+		return err.Error(), err
+	}
+	preset = strings.TrimSpace(preset)
+	switch preset {
+	case "shared", "single-gpu", "multi-gpu", "cpu-only":
+	default:
+		err := errors.New("预设策略必须是 shared / single-gpu / multi-gpu / cpu-only")
+		return err.Error(), err
+	}
+	args := []string{b.ScriptPath("scripts/rl-ops-center.sh"), "gpu-apply", username, preset}
+	if strings.TrimSpace(gpuIDs) != "" {
+		args = append(args, strings.TrimSpace(gpuIDs))
+	}
+	stdout, stderr, err := b.Exec.Run(args...)
+	return combineOut(stdout, stderr), err
+}
+
+func (b *Backend) LoadOpsTab(tab int) string {
+	switch tab {
+	case 0:
+		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "timers-list")
+		return combineOut(s, e)
+	case 1:
+		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "network-summary")
+		return combineOut(s, e)
+	case 2:
+		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "hosts-summary")
+		return combineOut(s, e)
+	case 3:
+		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "backup-policy")
+		return combineOut(s, e)
+	default:
+		return b.LoadActions()
+	}
+}
+
+func (b *Backend) RunBackupCleanup(keep string) (string, error) {
+	keep = strings.TrimSpace(keep)
+	if keep == "" {
+		keep = "5"
+	}
+	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "backup-cleanup", "", keep)
+	return combineOut(stdout, stderr), err
+}
+
+func formatBytes(b int64) string {
+	const (
+		kb = 1024.0
+		mb = kb * 1024
+		gb = mb * 1024
+		tb = gb * 1024
+	)
+	fb := float64(b)
+	switch {
+	case fb >= tb:
+		return fmt.Sprintf("%.2f TiB", fb/tb)
+	case fb >= gb:
+		return fmt.Sprintf("%.2f GiB", fb/gb)
+	case fb >= mb:
+		return fmt.Sprintf("%.1f MiB", fb/mb)
+	case fb >= kb:
+		return fmt.Sprintf("%.1f KiB", fb/kb)
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
+}
+
+func readProcMetrics() ProcMetrics {
+	var m ProcMetrics
 	var parts []string
 	if loadRaw, err := os.ReadFile("/proc/loadavg"); err == nil {
 		fields := strings.Fields(string(loadRaw))
 		if len(fields) >= 3 {
-			parts = append(parts, fmt.Sprintf("负载 Load: %s %s %s", fields[0], fields[1], fields[2]))
+			m.Load = fmt.Sprintf("%s %s %s", fields[0], fields[1], fields[2])
+			parts = append(parts, "负载 Load: "+m.Load)
 		}
 	}
 	if memRaw, err := os.ReadFile("/proc/meminfo"); err == nil {
@@ -382,9 +798,10 @@ func readProcSummary() string {
 		}
 		if totalKB > 0 {
 			usedKB := totalKB - availKB
-			pct := float64(usedKB) * 100 / float64(totalKB)
-			parts = append(parts, fmt.Sprintf("内存 Mem: %.1f / %.1f GiB (%.0f%%)",
-				float64(usedKB)/1048576.0, float64(totalKB)/1048576.0, pct))
+			m.MemUsedGiB = float64(usedKB) / 1048576.0
+			m.MemTotalGiB = float64(totalKB) / 1048576.0
+			m.MemPct = float64(usedKB) * 100 / float64(totalKB)
+			parts = append(parts, fmt.Sprintf("内存 Mem: %.1f / %.1f GiB (%.0f%%)", m.MemUsedGiB, m.MemTotalGiB, m.MemPct))
 		}
 	}
 	if uptimeRaw, err := os.ReadFile("/proc/uptime"); err == nil {
@@ -394,7 +811,26 @@ func readProcSummary() string {
 		days := int(dur.Hours()) / 24
 		hrs := int(dur.Hours()) % 24
 		mins := int(dur.Minutes()) % 60
-		parts = append(parts, fmt.Sprintf("运行时长 Uptime: %dd %dh %dm", days, hrs, mins))
+		m.Uptime = fmt.Sprintf("%dd %dh %dm", days, hrs, mins)
+		parts = append(parts, "运行时长 Uptime: "+m.Uptime)
 	}
-	return strings.Join(parts, "   |   ")
+	m.Summary = strings.Join(parts, "   |   ")
+	return m
+}
+
+// ClassicMenuTeaCmd isolates exec.Command for the legacy menu inside the backend layer
+// so the MVU frontend (model.go / update.go / views.go) never imports os/exec.
+func (b *Backend) ClassicMenuTeaCmd(onDone func(error) tea.Msg) tea.Cmd {
+	cmd := exec.Command("bash", b.ScriptPath("user_manager.sh"))
+	cmd.Dir = b.Root
+	return tea.ExecProcess(cmd, onDone)
+}
+
+// Hostname returns the local host name via the backend layer.
+func (b *Backend) Hostname() string {
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return "localhost"
+	}
+	return host
 }

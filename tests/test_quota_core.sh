@@ -307,6 +307,34 @@ else
     test_fail "生产 IFS 下 df 概览应显示 2.0 GB / 1.0 GB，rc=$bad_ifs_overview_rc 输出: $bad_ifs_overview"
 fi
 
+
+test_start "安全审计：rl_quota_get_group/set_group 拒绝正则与参数注入"
+if ! rl_quota_get_group "^root.*" /mnt/data06 >/dev/null 2>&1 &&
+    ! rl_quota_get_group "-a" /mnt/data06 >/dev/null 2>&1 &&
+    ! rl_quota_set_group "bad;grp" 1024 /mnt/data06 >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "组配额未拦截非法组名或正则注入"
+fi
+
+test_start "配额解析：支持长设备路径换行折行的 quota -u 两行输出"
+priv_quota() {
+    cat <<'QEOF'
+Disk quotas for user alice (uid 1001):
+     Filesystem  blocks   quota   limit   grace   files   quota   limit   grace
+/dev/mapper/ubuntu--vg-data06
+                     64       0    4096               3       0       0
+QEOF
+    return 0
+}
+wrapped_quota="$(
+    quota() { return 0; }
+    findmnt() { printf '/dev/mapper/ubuntu--vg-data06\n'; }
+    get_user_quota_info alice /mnt/data06 2>/dev/null || true
+)"
+priv_quota() { return 1; }
+assert_equals "65536:4194304" "$wrapped_quota" "折行 quota 输出应解析出 64 KiB 与 4096 KiB"
+
 unset -f priv_quota priv_repquota findmnt
 
 cleanup_test_env

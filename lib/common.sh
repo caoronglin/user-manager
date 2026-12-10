@@ -76,32 +76,60 @@ msg_err_ctx() {
 # 检查当前是否以 root 身份运行
 is_root() { [[ "$(id -u)" -eq 0 ]]; }
 
-# 通用特权命令执行（用于白名单外的命令）
+# 通用特权命令执行（已收紧：拒绝 shell/解释器逃逸与不可信路径，优先委托 priv_exec）
 # 用法: run_privileged command [args...]
 run_privileged() {
-    local cmd="$1"
-
     if [[ $# -eq 0 ]]; then
         msg_err "run_privileged: 未指定命令"
         return 1
     fi
 
-    if [[ "$cmd" == -* ]]; then
-        msg_err "run_privileged: 拒绝以选项作为命令名: $cmd"
+    local cmd="$1"
+    if [[ -z "$cmd" || "$cmd" == -* ]]; then
+        msg_err "run_privileged: 拒绝以选项或空值作为命令名: $cmd"
         return 1
     fi
 
-    case "$cmd" in
-    bash | sh | sudo | su)
-        msg_err "run_privileged: 拒绝执行不安全的 shell trampoline: $cmd"
+    # 拒绝路径穿越及不可信目录二进制
+    if [[ "$cmd" == */* ]]; then
+        if [[ "$cmd" == *".."* ]]; then
+            msg_err "run_privileged: 拒绝包含路径穿越的命令: $cmd"
+            return 1
+        fi
+        case "$cmd" in
+        /usr/sbin/* | /usr/bin/* | /sbin/* | /bin/*) ;;
+        *)
+            msg_err "run_privileged: 拒绝非系统受信路径命令: $cmd"
+            return 1
+            ;;
+        esac
+    fi
+
+    local base_cmd
+    base_cmd="$(basename "$cmd")"
+    case "$base_cmd" in
+    bash | sh | dash | zsh | ksh | csh | tcsh | fish | sudo | su | pkexec | doas | env |         python | python2 | python3 | perl | ruby | awk | gawk | mawk | nawk | lua | php | node |         nc | ncat | netcat | socat | vi | vim | nano | less | more | ed | edquota | visudo)
+        msg_err "run_privileged: 拒绝执行高危 shell/解释器/编辑器 trampoline: $cmd"
         return 1
         ;;
     esac
 
+    # 若权限白名单模块已加载且命令在白名单内，强制走 priv_exec 审计与参数校验链路
+    if declare -F priv_check_whitelist &>/dev/null && declare -F priv_exec &>/dev/null; then
+        if priv_check_whitelist "$cmd"; then
+            priv_exec "$@"
+            return $?
+        fi
+    fi
+
     if is_root; then
         "$@"
     elif command -v sudo &>/dev/null; then
-        sudo "$@"
+        if [[ "${SUDO_NONINTERACTIVE:-0}" == "1" ]]; then
+            sudo -n -- "$@"
+        else
+            sudo -- "$@"
+        fi
     else
         msg_err "无法提升权限: 非 root 且 sudo 不可用"
         return 1
@@ -109,16 +137,31 @@ run_privileged() {
 }
 
 run_as_user() {
-    local username="$1"
-    shift
+    local username="${1:-}"
+    shift || true
 
     if [[ -z "$username" ]]; then
         msg_err "run_as_user: 用户名不能为空"
         return 1
     fi
 
+    if [[ "$username" == "root" || "$username" == "0" ]]; then
+        msg_err "run_as_user: 禁止切换为 root 提权"
+        return 1
+    fi
+
+    if ! (LC_ALL=C; [[ "$username" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]); then
+        msg_err "run_as_user: 非法用户名: $username"
+        return 1
+    fi
+
     if [[ $# -eq 0 ]]; then
         msg_err "run_as_user: 未指定命令"
+        return 1
+    fi
+
+    if [[ "$1" == -* ]]; then
+        msg_err "run_as_user: 拒绝以选项作为命令名: $1"
         return 1
     fi
 
@@ -129,9 +172,9 @@ run_as_user() {
 
     if command -v sudo &>/dev/null; then
         if [[ "${SUDO_NONINTERACTIVE:-0}" == "1" ]]; then
-            sudo -n -u "$username" "$@"
+            sudo -n -u "$username" -- "$@"
         else
-            sudo -u "$username" "$@"
+            sudo -u "$username" -- "$@"
         fi
     elif is_root && command -v runuser &>/dev/null; then
         runuser -u "$username" -- "$@"

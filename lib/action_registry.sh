@@ -159,12 +159,20 @@ rl_action_run() {
 
 rl_action_users_create_cli() {
     if (($# < 3)); then
-        printf '用法: rl-user-create.sh <用户名> <密码> <主目录> [--miniforge]\n' >&2
+        printf '用法: rl-user-create.sh <用户名> <--password-stdin|密码> <主目录> [--miniforge]\n' >&2
         return "$RL_ERR_PARAM"
     fi
 
     local rl_username="$1" rl_password="$2" rl_home="$3" rl_install_miniforge="false"
     [[ "${4:-}" == "--miniforge" ]] && rl_install_miniforge="true"
+
+    if [[ "$rl_password" == "--password-stdin" ]]; then
+        IFS= read -r rl_password || true
+        if [[ -z "$rl_password" ]]; then
+            printf '错误: --password-stdin 需要通过标准输入提供非空密码\n' >&2
+            return "$RL_ERR_PARAM"
+        fi
+    fi
 
     create_user "$rl_username" "$rl_password" "$rl_home" "$rl_install_miniforge"
 }

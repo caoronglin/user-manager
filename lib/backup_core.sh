@@ -100,8 +100,11 @@ _backup_compress_dir() {
     local archive_path="$2"
     local fmt="$3"
     local level="${BACKUP_COMPRESS_LEVEL:-9}"
-    local tmp_archive="${archive_path}.tmp.$$"
-
+    if [[ ! "$level" =~ ^[0-9]+$ ]] || ((level < 1 || level > 19)); then
+        level=9
+    fi
+    local tmp_archive
+    tmp_archive=$(mktemp "${archive_path}.tmp.XXXXXX") || return 1
     rm -f -- "$tmp_archive" 2>/dev/null || true
     case "$fmt" in
     zstd)
@@ -191,10 +194,14 @@ _backup_list_points() {
 #  1. show_backup_status  —— 显示用户备份历史
 # ============================================================
 show_backup_status() {
-    local username="$1"
+    local username="${1:-}"
 
     if [[ -z "$username" ]]; then
         msg_err "用户名不能为空"
+        return 1
+    fi
+    if [[ ! "$username" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ || "$username" == *".."* ]]; then
+        msg_err "非法用户名: $username"
         return 1
     fi
 

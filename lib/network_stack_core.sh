@@ -74,15 +74,22 @@ if [[ -z "${USER_MANAGER_NETWORK_STACK_LOADED:-}" ]]; then
                     next
                 }
 
-                in_section && /^[[:space:]]{4}[[:alnum:]_.:-]+:[[:space:]]*$/ {
-                    item = $0
-                    sub(/^[[:space:]]+/, "", item)
-                    sub(/:[[:space:]]*$/, "", item)
-                    print item
-                    next
+                in_section && /^[[:space:]]+[[:alnum:]_.:-]+:[[:space:]]*$/ {
+                    match($0, /^[[:space:]]+/)
+                    indent = RLENGTH
+                    if (indent == 4) {
+                        item = $0
+                        sub(/^[[:space:]]+/, "", item)
+                        sub(/:[[:space:]]*$/, "", item)
+                        print item
+                        next
+                    }
+                    if (indent <= 3) {
+                        in_section = 0
+                    }
                 }
 
-                in_section && /^[[:space:]]{0,3}[[:alnum:]_.:-]+:[[:space:]]*$/ {
+                in_section && /^[[:alnum:]_.:-]+:[[:space:]]*$/ {
                     in_section = 0
                 }
             ' "$file"

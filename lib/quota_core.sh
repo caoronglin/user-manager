@@ -78,8 +78,8 @@ get_managed_usernames() {
     # 配额数据只是账户属性，不能作为唯一发现机制。
     # 将系统账户表中主目录位于受管挂载的数据用户加入候选，
     # 避免 quota-tools 报错或新用户尚未分配配额时从 Web/备份中消失。
-    local entry userhome uid gid shell
-    while IFS=: read -r candidate _ uid gid _ userhome shell; do
+    local userhome uid
+    while IFS=: read -r candidate _ uid _ _ userhome _; do
         [[ "$uid" =~ ^[0-9]+$ ]] || continue
         ((uid >= 1000)) || continue
         [[ "$candidate" == "root" || "$candidate" == "dell" ]] && continue
@@ -139,9 +139,16 @@ get_user_quota_info() {
         if [[ -n "$device" ]]; then
             quota_output=$(priv_quota -u "$username" 2>/dev/null || true)
             quota_line=$(printf '%s\n' "$quota_output" | awk -v dev="$device" -v mount="$mp" '
-                ($1 == dev || $1 == mount) && $2 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ {
-                    print $2, $4; exit
+                ($1 == dev || $1 == mount) && $2 ~ /^[0-9]+\*?$/ && $4 ~ /^[0-9]+$/ {
+                    b = $2; sub(/\*$/, "", b); print b, $4; exit
                 }
+                ($1 == dev || $1 == mount) && NF == 1 {
+                    pending = 1; next
+                }
+                pending && $1 ~ /^[0-9]+\*?$/ && $3 ~ /^[0-9]+$/ {
+                    b = $1; sub(/\*$/, "", b); print b, $3; exit
+                }
+                { pending = 0 }
             ')
             if [[ -n "$quota_line" ]]; then
                 IFS=' ' read -r used_kb limit_kb <<<"$quota_line"
@@ -167,9 +174,10 @@ get_user_quota_info() {
         elif ((repquota_rc != 0)); then
             msg_err "无法读取挂载点 $mp 的配额报告"
             return 1
-        elif [[ "$repquota_output" == *"***"* &&
-            "$repquota_output" == *"Block limits"* &&
-            "$repquota_output" == *"File limits"* ]]; then
+        elif [[ "$repquota_output" == *"***"* ]] && {
+            [[ "$repquota_output" == *"Block limits"* && "$repquota_output" == *"File limits"* ]] ||
+            [[ "$repquota_output" == *"块限制"* && "$repquota_output" == *"文件限制"* ]]
+        }; then
             # 确实成功收到目标挂载点的完整报告，但没有用户记录。
             used_kb=0
             limit_kb=0
@@ -321,18 +329,43 @@ show_disk_overview() {
     local total_size_sum=0 used_sum=0 avail_sum=0
     local disk_count=0
 
+    local -a _show_targets=()
+    local _seen_mps="|"
     for disk_num in "${ALL_DISKS[@]}"; do
         idx=$(printf "%02d" "$disk_num")
         mp="${DATA_BASE}/data${idx}"
-
-        if ! mountpoint -q "$mp" 2>/dev/null; then
-            printf "  ${C_DIM}data%-4s  %-12s  %-12s  %-12s  %-24s  ${C_RED}● 未挂载${C_RESET}\n" \
-                "$idx" "—" "—" "—" "—"
-            continue
+        if mountpoint -q "$mp" 2>/dev/null; then
+            _show_targets+=("data${idx}:${mp}")
+            _seen_mps+="${mp}|"
         fi
+    done
+    if [[ "$_seen_mps" != *"|/|"*"*" ]]; then
+        _show_targets+=("root:/")
+        _seen_mps+="/|"
+    fi
+    while IFS=$'\t' read -r _fs_type _fs_mp; do
+        [[ -n "$_fs_mp" && "$_seen_mps" != *"|${_fs_mp}|"* ]] || continue
+        case "$_fs_type" in
+        tmpfs | devtmpfs | squashfs | overlay | proc | sysfs | cgroup* | efivarfs | fuse.portal | devpts | mqueue | hugetlbfs | securityfs | debugfs | tracefs | pstore | binfmt_misc | configfs | autofs)
+            continue ;;
+        esac
+        case "$_fs_mp" in
+        /boot* | /proc* | /sys* | /dev* | /run* | /snap/*) continue ;;
+        esac
+        local _lbl
+        _lbl="$(basename "$_fs_mp")"
+        [[ -z "$_lbl" || "$_lbl" == "/" ]] && _lbl="root"
+        _show_targets+=("${_lbl}:${_fs_mp}")
+        _seen_mps+="${_fs_mp}|"
+    done < <(df -PT 2>/dev/null | awk 'NR>1 {print $2 "\t" $7}')
+
+    local _item _label
+    for _item in "${_show_targets[@]}"; do
+        _label="${_item%%:*}"
+        mp="${_item#*:}"
 
         local df_line
-        df_line=$(df -B1 "$mp" | awk 'NR==2 {print $2, $3, $4, $5}')
+        df_line=$(df -B1 "$mp" 2>/dev/null | awk 'NR==2 {print $2, $3, $4, $5}' || true)
         [[ -z "$df_line" ]] && continue
 
         local total_bytes used_bytes avail_bytes pct_str
@@ -364,8 +397,8 @@ show_disk_overview() {
 
         local color
         color=$(get_usage_color "$pct")
-        printf "  ${C_BOLD}data%-4s${C_RESET}  %-12s  ${color}%-12s${C_RESET}  ${C_BGREEN}%-12s${C_RESET}  " \
-            "$idx" "$total_h" "$used_h" "$avail_h"
+        printf "  ${C_BOLD}%-8s${C_RESET}  %-12s  ${color}%-12s${C_RESET}  ${C_BGREEN}%-12s${C_RESET}  " \
+            "$_label" "$total_h" "$used_h" "$avail_h"
         draw_usage_bar "$pct" 16
         printf "  %b\n" "$badge"
     done
@@ -440,7 +473,10 @@ quota_mount_health() {
         status="unavailable"
         if ((rc == 0)); then
             status="readable"
-        elif [[ "$output" == *"***"* && "$output" == *"Block limits"* && "$output" == *"File limits"* ]]; then
+        elif [[ "$output" == *"***"* ]] && {
+            [[ "$output" == *"Block limits"* && "$output" == *"File limits"* ]] ||
+            [[ "$output" == *"块限制"* && "$output" == *"文件限制"* ]]
+        }; then
             # 非零退出码可能来自无关 tmpfs 警告，但不忽略它。
             status="readable-with-warning"
         fi
@@ -457,15 +493,19 @@ quota_mount_health() {
 
 # 设置组磁盘配额
 rl_quota_set_group() {
-    local rl_group="$1"
-    local rl_bytes="$2"
+    local rl_group="${1:-}"
+    local rl_bytes="${2:-}"
     local rl_mp="${3:-/home}"
     if [[ -z "$rl_group" || -z "$rl_bytes" ]]; then
         msg_err "rl_quota_set_group: 组名和限额不能为空"
         return 1
     fi
-    if ! [[ "$rl_bytes" =~ ^[0-9]+$ ]]; then
-        msg_err "rl_quota_set_group: 限额必须为字节数字"
+    if [[ ! "$rl_group" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ || "$rl_group" == *".."* ]]; then
+        msg_err "rl_quota_set_group: 非法组名: $rl_group"
+        return 1
+    fi
+    if ! [[ "$rl_bytes" =~ ^[0-9]+$ ]] || ((rl_bytes <= 0)); then
+        msg_err "rl_quota_set_group: 限额必须为正字节数字"
         return 1
     fi
 
@@ -476,11 +516,128 @@ rl_quota_set_group() {
 
 # 查询组磁盘配额
 rl_quota_get_group() {
-    local rl_group="$1"
+    local rl_group="${1:-}"
     local rl_mp="${2:-/home}"
     if [[ -z "$rl_group" ]]; then
         msg_err "rl_quota_get_group: 组名不能为空"
         return 1
     fi
-    rl_priv_repquota -g "$rl_mp" | grep "^${rl_group} "
+    if [[ ! "$rl_group" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ || "$rl_group" == *".."* ]]; then
+        msg_err "rl_quota_get_group: 非法组名: $rl_group"
+        return 1
+    fi
+    rl_priv_repquota -g "$rl_mp" | awk -v grp="$rl_group" '$1 == grp { print; found = 1 } END { exit !found }'
+}
+
+# ---------------------------------------------------------------------------
+#  get_user_dual_usage  —— 双维度账号配额统计：配额计费(UID归属) vs 目录实际占用(含异属主)
+#  输出格式: quota_used:quota_limit:actual_bytes:foreign_bytes:home_dir:mountpoint
+# ---------------------------------------------------------------------------
+get_user_dual_usage() {
+    local username="${1:-}"
+    local home_dir="${2:-}"
+    local mp="${3:-}"
+
+    if [[ -z "$username" || ! "$username" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+        msg_err "get_user_dual_usage: 非法用户名: $username"
+        return 1
+    fi
+
+    if [[ -z "$home_dir" ]]; then
+        home_dir="$(getent passwd "$username" 2>/dev/null | cut -d: -f6 || true)"
+    fi
+    if [[ -z "$mp" && -n "$home_dir" ]]; then
+        mp="$(df -P "$home_dir" 2>/dev/null | awk 'NR==2 {print $6}' || true)"
+    fi
+
+    local quota_used=0 quota_limit=0
+    if [[ -n "$mp" ]]; then
+        local qinfo=""
+        qinfo="$(get_user_quota_info "$username" "$mp" 2>/dev/null || echo "0:0")"
+        local qu="${qinfo%%:*}" ql="${qinfo#*:}"
+        [[ "$qu" =~ ^[0-9]+$ ]] && quota_used="$qu"
+        [[ "$ql" =~ ^[0-9]+$ ]] && quota_limit="$ql"
+    fi
+
+    local actual_bytes=0 foreign_bytes=0
+    if [[ -n "$home_dir" && -d "$home_dir" ]]; then
+        local du_kb
+        du_kb="$(du -sk "$home_dir" 2>/dev/null | awk 'NR==1 {print $1}' || echo 0)"
+        [[ "$du_kb" =~ ^[0-9]+$ ]] && actual_bytes=$((du_kb * 1024))
+
+        # 统计位于该用户目录内但属主不属于该用户的异属主文件体积（如 root/docker/协作目录）
+        local foreign_sum
+        foreign_sum="$(find "$home_dir" -maxdepth 6 -xdev -type f ! -user "$username" -printf '%s
+' 2>/dev/null | awk '{sum += $1} END {print sum + 0}' || echo 0)"
+        [[ "$foreign_sum" =~ ^[0-9]+$ ]] && foreign_bytes="$foreign_sum"
+        if ((foreign_bytes == 0 && actual_bytes > quota_used && quota_used > 0)); then
+            foreign_bytes=$((actual_bytes - quota_used))
+        fi
+    fi
+
+    printf '%s:%s:%s:%s:%s:%s
+'         "$quota_used" "$quota_limit" "$actual_bytes" "$foreign_bytes"         "${home_dir:-unknown}" "${mp:-unknown}"
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+#  get_storage_overview_tsv  —— 结构化磁盘容量与配额健康 TSV（供 TUI 进度条可视化）
+#  列: label	mountpoint	state	total_bytes	used_bytes	avail_bytes	pct	quota_state
+# ---------------------------------------------------------------------------
+get_storage_overview_tsv() {
+    local -a targets=()
+    local disk_num idx mp _seen_mps="|"
+    for disk_num in "${ALL_DISKS[@]}"; do
+        idx=$(printf "%02d" "$disk_num")
+        mp="${DATA_BASE:-/mnt}/data${idx}"
+        if mountpoint -q "$mp" 2>/dev/null; then
+            targets+=("data${idx}:${mp}")
+            _seen_mps+="${mp}|"
+        fi
+    done
+    targets+=("root:/")
+    _seen_mps+="/|"
+    while IFS=$'\t' read -r _fs_type _fs_mp; do
+        [[ -n "$_fs_mp" && "$_seen_mps" != *"|${_fs_mp}|"* ]] || continue
+        case "$_fs_type" in
+        tmpfs | devtmpfs | squashfs | overlay | proc | sysfs | cgroup* | efivarfs | fuse.portal | devpts | mqueue | hugetlbfs | securityfs | debugfs | tracefs | pstore | binfmt_misc | configfs | autofs)
+            continue ;;
+        esac
+        case "$_fs_mp" in
+        /boot* | /proc* | /sys* | /dev* | /run* | /snap/* | /etc/*) continue ;;
+        esac
+        local _lbl
+        _lbl="$(basename "$_fs_mp")"
+        [[ -z "$_lbl" || "$_lbl" == "/" ]] && _lbl="root"
+        targets+=("${_lbl}:${_fs_mp}")
+        _seen_mps+="${_fs_mp}|"
+    done < <(df -PT 2>/dev/null | awk 'NR>1 {print $2 "\t" $7}')
+
+    local item label total used avail pct qstate line
+    for item in "${targets[@]}"; do
+        label="${item%%:*}"
+        mp="${item#*:}"
+        if ! mountpoint -q "$mp" 2>/dev/null && [[ "$mp" != "/" ]]; then
+            printf '%s	%s	unmounted	0	0	0	0	none
+' "$label" "$mp"
+            continue
+        fi
+        line="$(df -B1 -P "$mp" 2>/dev/null | awk 'NR==2 {gsub(/%/, "", $5); print $2, $3, $4, $5}' || true)"
+        if [[ -z "$line" ]]; then
+            printf '%s	%s	error	0	0	0	0	unknown
+' "$label" "$mp"
+            continue
+        fi
+        IFS=' ' read -r total used avail pct <<<"$line"
+        qstate="readonly-unavail"
+        if [[ "$mp" != "/" ]] && declare -F quota_mount_health >/dev/null 2>&1; then
+            if quota_mount_health "$mp" >/dev/null 2>&1; then
+                qstate="active"
+            fi
+        elif [[ "$mp" == "/" ]]; then
+            qstate="system"
+        fi
+        printf '%s	%s	mounted	%s	%s	%s	%s	%s
+'             "$label" "$mp" "${total:-0}" "${used:-0}" "${avail:-0}" "${pct:-0}" "$qstate"
+    done
 }

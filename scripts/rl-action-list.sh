@@ -26,7 +26,7 @@ case "$rl_mode" in
     rl_usage
     exit 0
     ;;
---plain | -p) rl_mode="plain" ;;
+plain | --plain | -p) rl_mode="plain" ;;
 --markdown | -m) rl_mode="markdown" ;;
 --check | -c) rl_mode="check" ;;
 *)

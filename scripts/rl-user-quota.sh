@@ -14,6 +14,8 @@ rl_usage() {
 用法: rl-user-quota.sh --get <用户名>
 用法: rl-user-quota.sh --set <用户名> <配额> [挂载点]
 用法: rl-user-quota.sh --health [挂载点]  # 只读检查磁盘配额状态
+用法: rl-user-quota.sh --dual <用户名>    # 双维度查询（配额计费 vs 目录实际占用含异属主）
+用法: rl-user-quota.sh --storage-tsv      # 输出结构化磁盘存储 TSV
 
 选项:
   -h, --help  显示此帮助
@@ -24,12 +26,20 @@ EOF
     rl_usage
     exit 0
 }
-cd "$rl_project_root" || exit 1
-SCRIPT_DIR="$rl_project_root"
-LIB_DIR="$rl_project_root/lib"
-source "$rl_project_root/lib/bootstrap.sh"
-um_load_profile full
-action_register_defaults_once
+# shellcheck source=lib/cli_common.sh
+source "$rl_project_root/lib/cli_common.sh"
+rl_cli_bootstrap "$rl_project_root" full 1
 # handler 失败（例如 --health 检出不可读报告）已自行输出中文原因，
 # 这里用 || 承接避免 set -e 的 ERR trap 追加一条无信息量的裸行号提示。
-rl_action_run users.quota cli "$@" || exit $?
+case "${1:-}" in
+--dual)
+    shift
+    get_user_dual_usage "${1:-}" "${2:-}" "${3:-}" || exit $?
+    ;;
+--storage-tsv)
+    get_storage_overview_tsv || exit $?
+    ;;
+*)
+    rl_action_run users.quota cli "$@" || exit $?
+    ;;
+esac

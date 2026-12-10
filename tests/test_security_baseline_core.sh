@@ -240,6 +240,42 @@ else
     test_fail "3次失败封禁状态机异常: rc1=$rc1 rc2=$rc2 rc3=$rc3 f3='$f3_out' rc_during=$rc_during rc_after=$rc_after"
 fi
 
+
+test_start "安全审计：validate_path_safety 阻止同前缀路径绕过 (/homeevil)"
+if ! validate_path_safety "/homeevil/test" >/dev/null 2>&1 &&
+    ! validate_path_safety "/mnt2/data" >/dev/null 2>&1 &&
+    validate_path_safety "/home/alice" >/dev/null 2>&1; then
+    test_pass
+else
+    test_fail "validate_path_safety 存在同前缀路径绕过或误拒合法路径"
+fi
+
+test_start "安全审计：SSH Guard IP 校验拒绝非法字符与路径穿越"
+if ! _security_baseline_ssh_guard_sanitize_ip "." >/dev/null 2>&1 &&
+    ! _security_baseline_ssh_guard_sanitize_ip ".." >/dev/null 2>&1 &&
+    ! _security_baseline_ssh_guard_sanitize_ip "999.1.1.1" >/dev/null 2>&1 &&
+    ! _security_baseline_ssh_guard_sanitize_ip "1.2.3.4%eth0" >/dev/null 2>&1 &&
+    [[ "$(_security_baseline_ssh_guard_sanitize_ip "2001:db8::1")" == "2001_db8__1" ]]; then
+    test_pass
+else
+    test_fail "SSH Guard IP 校验未拦截非法输入"
+fi
+
+test_start "安全审计：SSH Banner 路径拒绝换行/空格与 .. 注入"
+old_banner="$SECURITY_BASELINE_SSH_BANNER_FILE"
+SECURITY_BASELINE_SSH_BANNER_FILE=$'/etc/ssh/banner\nPermitRootLogin yes'
+if ! security_baseline_write_ssh_banner >/dev/null 2>&1; then
+    SECURITY_BASELINE_SSH_BANNER_FILE="/etc/ssh/../tmp/banner"
+    if ! security_baseline_write_ssh_banner >/dev/null 2>&1; then
+        test_pass
+    else
+        test_fail "SSH Banner 未拒绝 .. 路径"
+    fi
+else
+    test_fail "SSH Banner 未拒绝换行指令注入"
+fi
+SECURITY_BASELINE_SSH_BANNER_FILE="$old_banner"
+
 cleanup_test_env
 
 test_suite_end
