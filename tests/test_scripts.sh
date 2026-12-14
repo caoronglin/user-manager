@@ -9,21 +9,16 @@ rl_shell_files=()
 rl_shell_list_error=""
 rl_shell_list_file=""
 
-if ! command -v git >/dev/null 2>&1; then
-    rl_shell_list_error="git 不可用"
-elif ! git -C "$PROJECT_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    rl_shell_list_error="项目目录不是 Git 工作树"
-elif ! rl_shell_list_file="$(mktemp)"; then
-    rl_shell_list_error="无法创建 Shell 文件清单"
-elif ! git -C "$PROJECT_ROOT" ls-files -z -- \
-    run.sh \
-    user_manager.sh \
-    verify_fixes.sh \
-    'scripts/*.sh' \
-    'lib/*.sh' \
-    'tests/*.sh' >"$rl_shell_list_file"; then
-    rl_shell_list_error="无法读取 Git 跟踪清单"
-else
+if command -v git >/dev/null 2>&1 &&
+    git -C "$PROJECT_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
+    rl_shell_list_file="$(mktemp)" &&
+    git -C "$PROJECT_ROOT" ls-files -z -- \
+        run.sh \
+        user_manager.sh \
+        verify_fixes.sh \
+        'scripts/*.sh' \
+        'lib/*.sh' \
+        'tests/*.sh' >"$rl_shell_list_file" 2>/dev/null; then
     while IFS= read -r -d '' rl_file; do
         # 工作区中已删除/尚未提交删除的 Git 跟踪文件不参与静态检查。
         [[ -f "$PROJECT_ROOT/$rl_file" ]] || continue
@@ -34,9 +29,32 @@ else
         esac
         rl_shell_files+=("$rl_file")
     done <"$rl_shell_list_file"
+fi
 
+# 当仓库尚未提交或以归档形式运行时，回退到工作区文件枚举。
+if ((${#rl_shell_files[@]} == 0)); then
+    while IFS= read -r rl_abs; do
+        [[ -f "$rl_abs" ]] || continue
+        rl_file="${rl_abs#"$PROJECT_ROOT/"}"
+        case "$rl_file" in
+        lib/tui_core.sh | lib/tui_*.sh | lib/ui_*.sh | tests/test_tui_*.sh)
+            continue
+            ;;
+        esac
+        rl_shell_files+=("$rl_file")
+    done < <(
+        for rl_cand in \
+            "$PROJECT_ROOT/run.sh" \
+            "$PROJECT_ROOT/user_manager.sh" \
+            "$PROJECT_ROOT/verify_fixes.sh" \
+            "$PROJECT_ROOT"/scripts/*.sh \
+            "$PROJECT_ROOT"/lib/*.sh \
+            "$PROJECT_ROOT"/tests/*.sh; do
+            [[ -f "$rl_cand" ]] && printf '%s\n' "$rl_cand"
+        done
+    )
     if ((${#rl_shell_files[@]} == 0)); then
-        rl_shell_list_error="Git 跟踪清单为空"
+        rl_shell_list_error="未找到可检查的 Shell 文件"
     fi
 fi
 

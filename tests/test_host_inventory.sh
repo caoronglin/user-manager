@@ -67,7 +67,17 @@ fi
 
 test_start "仓库提供的主机清单示例可安全加载"
 example_file="$PROJECT_ROOT/etc/hosts.conf.example"
-if [[ -f "$example_file" ]] && host_inventory_load "$example_file" >/dev/null 2>&1 &&
+example_target="$example_file"
+if [[ -f "$example_file" ]]; then
+    example_mode="$(stat -Lc '%a' -- "$example_file" 2>/dev/null || echo 777)"
+    example_parent_mode="$(stat -Lc '%a' -- "$(dirname "$example_file")" 2>/dev/null || echo 777)"
+    if (((8#$example_mode & 0022) != 0 || (8#$example_parent_mode & 0022) != 0)); then
+        example_target="$TEST_TMPDIR/hosts.conf.example"
+        cp -- "$example_file" "$example_target"
+        chmod 600 "$example_target"
+    fi
+fi
+if [[ -f "$example_target" ]] && host_inventory_load "$example_target" >/dev/null 2>&1 &&
     [[ "${HOST_INVENTORY_IDS[*]}" == "local" ]] && [[ "$(host_inventory_get local provider)" == "local" ]]; then
     test_pass
 else

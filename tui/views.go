@@ -379,7 +379,10 @@ func (m model) renderHelpOverlay() string {
 	b.WriteString("  " + keyHintStyle.Render("9 报告/作业") + "  s 综合 / d 配额 / u 资源 / j 作业统计 / a 审计 / e 导出 Markdown\n")
 	b.WriteString("  " + keyHintStyle.Render("鼠标交互") + "    支持点击左侧导航、顶部标签、用户行、格式/子标签及滚轮滚动\n")
 
-	box := modalStyle.Width(min(82, max(50, m.width-8))).Render(b.String())
+	boxW := min(82, max(50, m.width-8))
+	innerW := max(30, boxW-6)
+	innerH := max(10, m.height-6)
+	box := modalStyle.Width(boxW).Render(fitPanelLines(b.String(), innerW, innerH))
 	return lipgloss.Place(max(40, m.width), max(20, m.height), lipgloss.Center, lipgloss.Center, box,
 		lipgloss.WithWhitespaceChars(" "))
 }
@@ -422,15 +425,38 @@ func (m model) contentHeight() int {
 }
 
 func (m model) View() string {
+	maxW := max(40, m.width)
+	innerHeaderW := maxW - 2 // headerStyle has Padding(0, 1)
 	headerLeft := badgeStyle.Render("USER-MANAGER") + "  " +
 		titleStyle.Render(navLabels[int(m.activeView)])
-	headerRight := mutedStyle.Render("主机: " + m.hostname + "   |   " + time.Now().Format("15:04:05"))
+	rightPlain := "主机: " + m.hostname + "   |   " + time.Now().Format("15:04:05")
+	availRight := innerHeaderW - lipgloss.Width(headerLeft) - 2
 	if m.loading {
-		headerRight = m.spinner.View() + " 加载中…   " + headerRight
+		spinPrefix := m.spinner.View() + " 加载中…   "
+		availPlain := max(8, availRight-lipgloss.Width(spinPrefix))
+		headerRight := spinPrefix + mutedStyle.Render(truncateWidth(rightPlain, availPlain))
+		gap := max(2, innerHeaderW-lipgloss.Width(headerLeft)-lipgloss.Width(headerRight))
+		if lipgloss.Width(headerLeft)+gap+lipgloss.Width(headerRight) > innerHeaderW {
+			headerRight = spinPrefix + mutedStyle.Render(truncateWidth(rightPlain, max(4, innerHeaderW-lipgloss.Width(headerLeft)-2-lipgloss.Width(spinPrefix))))
+			gap = max(1, innerHeaderW-lipgloss.Width(headerLeft)-lipgloss.Width(headerRight))
+		}
+		_ = gap
+	}
+	var headerRight string
+	if m.loading {
+		spinPrefix := m.spinner.View() + " 加载中…   "
+		availPlain := max(8, availRight-lipgloss.Width(spinPrefix))
+		headerRight = spinPrefix + mutedStyle.Render(truncateWidth(rightPlain, availPlain))
+	} else {
+		headerRight = mutedStyle.Render(truncateWidth(rightPlain, max(8, availRight)))
 	}
 
-	gap := max(2, m.width-lipgloss.Width(headerLeft)-lipgloss.Width(headerRight)-2)
-	header := headerStyle.Width(max(40, m.width)).Render(headerLeft + strings.Repeat(" ", gap) + headerRight)
+	gap := max(2, innerHeaderW-lipgloss.Width(headerLeft)-lipgloss.Width(headerRight))
+	headerLine := headerLeft + strings.Repeat(" ", gap) + headerRight
+	if lipgloss.Width(headerLine) > innerHeaderW {
+		headerLine = truncateWidth(stripANSI(headerLine), innerHeaderW)
+	}
+	header := headerStyle.Width(maxW).Render(headerLine)
 
 	cw := m.contentWidth()
 	ch := m.contentHeight()
@@ -507,14 +533,16 @@ func (m model) View() string {
 		}
 	}
 
-	footer := footerStyle.Width(max(40, m.width)).Render(
-		keyHintStyle.Render("1-9") + " 切页  " +
-			keyHintStyle.Render("Tab") + " 下一视图  " +
-			keyHintStyle.Render("r") + " 刷新  " +
-			keyHintStyle.Render("?") + " 帮助  " +
-			keyHintStyle.Render("c") + " 经典CLI  " +
-			keyHintStyle.Render("Q/Ctrl+C") + " 退出",
-	)
+	footerText := keyHintStyle.Render("1-9") + " 切页  " +
+		keyHintStyle.Render("Tab") + " 下一视图  " +
+		keyHintStyle.Render("r") + " 刷新  " +
+		keyHintStyle.Render("?") + " 帮助  " +
+		keyHintStyle.Render("c") + " 经典CLI  " +
+		keyHintStyle.Render("Q/Ctrl+C") + " 退出"
+	if lipgloss.Width(footerText) > maxW-2 {
+		footerText = truncateWidth(stripANSI(footerText), maxW-2)
+	}
+	footer := footerStyle.Width(maxW).Render(footerText)
 
 	screen := lipgloss.JoinVertical(lipgloss.Left, header, mainArea+toastBar, footer)
 	if m.showHelp {

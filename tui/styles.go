@@ -9,6 +9,12 @@ import (
 	"github.com/mattn/go-runewidth"
 )
 
+func init() {
+	// Prevent EastAsianWidth=true on CJK locales from counting box-drawing
+	// characters (│, ─, ╭, ╮, ●, etc.) as 2 cells instead of 1.
+	runewidth.DefaultCondition.EastAsianWidth = false
+}
+
 type themePalette struct {
 	accent    lipgloss.Color
 	accentDim lipgloss.Color

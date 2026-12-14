@@ -71,12 +71,24 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case viewSMB:
 			m.smbText = msg.text
 		case viewMonitor:
+			if msg.monitorGPU != m.monitorGPU {
+				return m, nil
+			}
 			m.monitorText = msg.text
 		case viewLogs:
+			if msg.tab != m.logTab {
+				return m, nil
+			}
 			m.logsText = msg.text
 		case viewActions:
+			if msg.tab != m.opsTab {
+				return m, nil
+			}
 			m.actionsText = msg.text
 		case viewReports:
+			if msg.tab != m.reportTab {
+				return m, nil
+			}
 			m.reportText = msg.text
 		}
 		if m.activeView == msg.target {
@@ -96,6 +108,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.loadBackupCmd())
 		} else if m.activeView == viewSMB || m.activeView == viewLogs || m.activeView == viewMonitor {
 			cmds = append(cmds, m.loadTextViewCmd(m.activeView, m.logTab))
+		} else if m.activeView == viewActions {
+			cmds = append(cmds, m.loadTextViewCmd(viewActions, m.opsTab))
+		} else if m.activeView == viewReports {
+			cmds = append(cmds, m.loadTextViewCmd(viewReports, m.reportTab))
 		}
 		return m, tea.Batch(cmds...)
 
@@ -349,6 +365,10 @@ func (m model) submitModal() (tea.Model, tea.Cmd) {
 		case "shared", "single-gpu", "multi-gpu", "cpu-only":
 		default:
 			m.modalErr = "策略须为 shared / single-gpu / multi-gpu / cpu-only"
+			return m, nil
+		}
+		if err := ValidateGPUIDs(gpuIDs); err != nil {
+			m.modalErr = err.Error()
 			return m, nil
 		}
 		m.modal = modalNone

@@ -18,6 +18,7 @@ source "$PROJECT_ROOT/lib/access_control.sh"
 source "$PROJECT_ROOT/lib/privilege.sh"
 source "$PROJECT_ROOT/lib/backup_excludes.sh"
 source "$PROJECT_ROOT/lib/backup_core.sh"
+source "$PROJECT_ROOT/lib/backup_verify.sh"
 
 setup_test_env
 

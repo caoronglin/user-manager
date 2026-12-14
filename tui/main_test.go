@@ -5,6 +5,7 @@ import (
 	"go/parser"
 	"go/token"
 	"strings"
+	"sync"
 	"testing"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -13,6 +14,7 @@ import (
 )
 
 type fakeExecutor struct {
+	mu     sync.Mutex
 	calls  [][]string
 	stdins []string
 	stdout map[string]string
@@ -25,6 +27,7 @@ func (f *fakeExecutor) Run(args ...string) (string, string, error) {
 }
 
 func (f *fakeExecutor) RunWithStdin(stdin string, args ...string) (string, string, error) {
+	f.mu.Lock()
 	f.calls = append(f.calls, args)
 	f.stdins = append(f.stdins, stdin)
 	key := strings.Join(args, " ")
@@ -40,9 +43,12 @@ func (f *fakeExecutor) RunWithStdin(stdin string, args ...string) (string, strin
 	}
 	for p := range patterns {
 		if strings.Contains(key, p) {
-			return f.stdout[p], f.stderr[p], f.errs[p]
+			out, errOut, err := f.stdout[p], f.stderr[p], f.errs[p]
+			f.mu.Unlock()
+			return out, errOut, err
 		}
 	}
+	f.mu.Unlock()
 	return "", "", nil
 }
 
@@ -527,6 +533,75 @@ func TestAllViewsFitTerminalBoundsWithoutOverflow(t *testing.T) {
 			if w := lipgloss.Width(ln); w > sz.w {
 				t.Errorf("size %dx%d modal line %d overflowed width: %d > %d", sz.w, sz.h, li, w, sz.w)
 			}
+		}
+	}
+}
+
+func TestValidateBackupFormatAndGPUIDs(t *testing.T) {
+	for _, valid := range []string{"zstd", "squashfs", "cram", "xz", "rsync"} {
+		if err := ValidateBackupFormat(valid); err != nil {
+			t.Errorf("expected valid format %q, got %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", "tar", "zip", "--evil"} {
+		if err := ValidateBackupFormat(invalid); err == nil {
+			t.Errorf("expected error for format %q", invalid)
+		}
+	}
+	for _, valid := range []string{"", "0", "0,1,2"} {
+		if err := ValidateGPUIDs(valid); err != nil {
+			t.Errorf("expected valid GPU IDs %q, got %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"gpu0", "0;rm", "0,,1", "-1"} {
+		if err := ValidateGPUIDs(invalid); err == nil {
+			t.Errorf("expected error for GPU IDs %q", invalid)
+		}
+	}
+}
+
+func TestStaleTextViewLoadedMsgIgnored(t *testing.T) {
+	b := NewBackend("/tmp/fake-root")
+	b.Exec = &fakeExecutor{}
+	m := newInitialModel(b)
+	m.activeView = viewLogs
+	m.logTab = 1
+	m.logsText = "current-tab-1"
+
+	updated, _ := m.Update(textViewLoadedMsg{target: viewLogs, tab: 0, text: "stale-tab-0"})
+	um := updated.(model)
+	if um.logsText != "current-tab-1" {
+		t.Fatalf("stale tab message overwrote logsText: got %q", um.logsText)
+	}
+
+	m.activeView = viewMonitor
+	m.monitorGPU = true
+	m.monitorText = "gpu-view"
+	updated, _ = m.Update(textViewLoadedMsg{target: viewMonitor, monitorGPU: false, text: "stale-cpu-view"})
+	um = updated.(model)
+	if um.monitorText != "gpu-view" {
+		t.Fatalf("stale monitor message overwrote monitorText: got %q", um.monitorText)
+	}
+}
+
+func TestCompactHeaderWithLoadingAndLongHostnameFits80x24(t *testing.T) {
+	b := NewBackend("/tmp/fake-root")
+	b.Exec = &fakeExecutor{}
+	m := newInitialModel(b)
+	m.width = 80
+	m.height = 24
+	m.loading = true
+	m.hostname = "very-long-gpu-compute-cluster-node-001.internal.example.org"
+	m.resizeViewport()
+	m.syncViewportContent()
+
+	lines := strings.Split(m.View(), "\n")
+	if len(lines) > 24 {
+		t.Fatalf("expected <= 24 lines, got %d", len(lines))
+	}
+	for i, ln := range lines {
+		if w := lipgloss.Width(ln); w > 80 {
+			t.Fatalf("line %d overflowed 80 cols: got %d", i, w)
 		}
 	}
 }

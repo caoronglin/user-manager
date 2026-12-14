@@ -56,7 +56,11 @@ render_host_section() {
     kernel="$(uname -sr 2>/dev/null || echo unknown)"
     uptime_str="$(uptime -p 2>/dev/null || uptime 2>/dev/null || echo unknown)"
     load_str="$(awk '{printf "%s %s %s", $1, $2, $3}' /proc/loadavg 2>/dev/null || echo N/A)"
-    mem_str="$(free -h 2>/dev/null | awk '/^Mem:/ {printf "已用 %s / 总计 %s (可用 %s)", $3, $2, $7}' || echo N/A)"
+    mem_str="$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/ {printf "已用 %s / 总计 %s (可用 %s)", $3, $2, $7}' || true)"
+    if [[ -z "$mem_str" ]] && [[ -r /proc/meminfo ]]; then
+        mem_str="$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if(t>0) printf "已用 %.1f GiB / 总计 %.1f GiB (可用 %.1f GiB)", (t-a)/1048576, t/1048576, a/1048576; else print "N/A"}' /proc/meminfo)"
+    fi
+    [[ -n "$mem_str" ]] || mem_str="N/A"
     net_str="$(report_get_system_network_usage 2>/dev/null || echo 不可用)"
 
     cat <<EOF

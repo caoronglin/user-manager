@@ -2,14 +2,15 @@
 # backup_verify.sh - 备份验证模块 v1.1.0
 # 提供备份校验和生成、完整性验证、自动校验、健康报告功能
 
-set -uo pipefail
-
 # ============================================================
 # 配置常量
 # ============================================================
 
-readonly CHECKSUM_SUFFIX=".sha256"
-readonly CHECKSUM_DIR="${BACKUP_ROOT}/.checksums"
+CHECKSUM_SUFFIX="${CHECKSUM_SUFFIX:-.sha256}"
+
+_backup_verify_checksum_dir() {
+    printf '%s\n' "${CHECKSUM_DIR:-${BACKUP_ROOT:-/mnt/backups}/.checksums}"
+}
 
 # ============================================================
 # 校验和生成（兼容压缩归档文件与传统目录备份）
@@ -23,11 +24,12 @@ _backup_verify_is_target() {
 # 生成备份校验文件
 # 参数: $1=备份路径（归档文件或目录）
 generate_backup_checksum() {
-    local backup_path="${1:-}" backup_id username checksum_dir checksum_file temp_file file_count
+    local backup_path="${1:-}" backup_id username cs_root checksum_dir checksum_file temp_file file_count
     _backup_verify_is_target "$backup_path" || return 1
     backup_id=$(basename "$backup_path")
     username=$(basename "$(dirname "$backup_path")")
-    checksum_dir="$CHECKSUM_DIR/$username"
+    cs_root="$(_backup_verify_checksum_dir)"
+    checksum_dir="$cs_root/$username"
     mkdir -p "$checksum_dir" || return 1
     checksum_file="${checksum_dir}/${backup_id}${CHECKSUM_SUFFIX}"
     temp_file=$(mktemp "${checksum_dir}/.checksum.XXXXXXXX") || return 1
@@ -98,14 +100,15 @@ _backup_verify_archive_stream() {
 # 验证备份完整性
 # 参数: $1=备份路径（归档文件或目录）
 verify_backup_integrity() {
-    local backup_path="${1:-}" backup_id username checksum_file file_count check_root
+    local backup_path="${1:-}" backup_id username cs_root checksum_file file_count check_root
     _backup_verify_is_target "$backup_path" || {
         msg_err "备份路径不存在: $backup_path"
         return 1
     }
     backup_id=$(basename "$backup_path")
     username=$(basename "$(dirname "$backup_path")")
-    checksum_file="$CHECKSUM_DIR/$username/${backup_id}${CHECKSUM_SUFFIX}"
+    cs_root="$(_backup_verify_checksum_dir)"
+    checksum_file="$cs_root/$username/${backup_id}${CHECKSUM_SUFFIX}"
     [[ -f "$checksum_file" && ! -L "$checksum_file" ]] || {
         msg_err "缺少完整校验文件: $checksum_file"
         return 1
@@ -210,10 +213,11 @@ verify_before_restore() {
     fi
 
     # 如果存在校验文件，进行完整验证
-    local backup_id username checksum_file
+    local backup_id username cs_root checksum_file
     backup_id=$(basename "$backup_path")
     username=$(basename "$(dirname "$backup_path")")
-    checksum_file="$CHECKSUM_DIR/$username/${backup_id}${CHECKSUM_SUFFIX}"
+    cs_root="$(_backup_verify_checksum_dir)"
+    checksum_file="$cs_root/$username/${backup_id}${CHECKSUM_SUFFIX}"
     if [[ -f "$checksum_file" ]]; then
         verify_backup_integrity "$backup_path"
         return $?
@@ -368,8 +372,9 @@ backup_health_report() {
             bsize=$(du -sb "$backup_item" 2>/dev/null | cut -f1)
             total_size=$((total_size + ${bsize:-0}))
 
-            local cs_file
-            cs_file="$CHECKSUM_DIR/$uname/$(basename "$backup_item").sha256"
+            local cs_file cs_root
+            cs_root="$(_backup_verify_checksum_dir)"
+            cs_file="$cs_root/$uname/$(basename "$backup_item").sha256"
             if [[ -f "$cs_file" ]]; then
                 if verify_backup_integrity "$backup_item" &>/dev/null; then
                     ((total_verified += 1))
@@ -397,10 +402,11 @@ generate_missing_checksums() {
     local count=0 generated=0
 
     while IFS= read -r -d '' backup_item; do
-        local uname bname
+        local uname bname cs_root
         uname=$(basename "$(dirname "$backup_item")")
         bname=$(basename "$backup_item")
-        local cs_file="$CHECKSUM_DIR/$uname/${bname}.sha256"
+        cs_root="$(_backup_verify_checksum_dir)"
+        local cs_file="$cs_root/$uname/${bname}.sha256"
 
         if [[ ! -f "$cs_file" ]]; then
             ((count += 1))

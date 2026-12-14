@@ -24,7 +24,7 @@ run_usage() {
   user <list|create|info|disable|enable|passwd|delete|quota|resource> ...
   backup <run|status|list|verify|schedules|all> ...
   ssh <status|summary|failures|check|record-failure|unban|configure-banner|configure-policy> ...
-  smb / quota / resource / audit / hosts / actions / overview / mail
+  smb / quota / resource / audit / hosts / actions / overview / mail / report / gpu / ops
 
 由 user_manager.sh 处理的非交互入口:
   --weekly-report          向全部托管用户发送周报（--send-reports 为兼容别名）
@@ -34,7 +34,7 @@ EOF
 
 _run_is_rl_subcommand() {
     case "${1:-}" in
-    doctor | overview | user | users | backup | ssh | security | smb | quota | resource | audit | hosts | actions | mail | tui | cli)
+    doctor | overview | user | users | backup | ssh | security | smb | quota | resource | audit | hosts | actions | mail | report | gpu | ops | tui | cli)
         return 0
         ;;
     *)

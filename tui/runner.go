@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -28,7 +29,30 @@ var (
 	reQuotaSpec  = regexp.MustCompile(`^[1-9][0-9]*[KMGTkmgt]?$`)
 	reCPUQuota   = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?%$`)
 	reMemorySpec = regexp.MustCompile(`^([1-9][0-9]*[KMGTP]?|[0-9]+(\.[0-9]+)?%|infinity)$`)
+	reGPUIDs     = regexp.MustCompile(`^[0-9]+(,[0-9]+)*$`)
 )
+
+// ValidateBackupFormat ensures format is one of the supported archive strategies.
+func ValidateBackupFormat(format string) error {
+	switch strings.TrimSpace(format) {
+	case "zstd", "squashfs", "cram", "xz", "rsync":
+		return nil
+	default:
+		return fmt.Errorf("不支持的备份格式 %q（可选: zstd / squashfs / cram / xz / rsync）", format)
+	}
+}
+
+// ValidateGPUIDs enforces empty or comma-separated non-negative GPU indices (e.g. "0" or "0,1").
+func ValidateGPUIDs(ids string) error {
+	s := strings.TrimSpace(ids)
+	if s == "" {
+		return nil
+	}
+	if !reGPUIDs.MatchString(s) {
+		return fmt.Errorf("无效的 GPU 卡号列表 %q（示例: 0 或 0,1）", ids)
+	}
+	return nil
+}
 
 // ValidateUsername enforces strict Linux username syntax and blocks option injection.
 func ValidateUsername(u string) error {
@@ -414,12 +438,33 @@ func (b *Backend) LoadBackupSchedules() string {
 }
 
 func (b *Backend) LoadSSHSnapshot() SSHSnapshot {
-	statusOut, statusErr, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "status")
-	sumOut, sumErr, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "summary")
-	failOut, failErr, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "failures", "15")
+	var (
+		statusOut, statusErr string
+		sumOut, sumErr       string
+		failOut, failErr     string
+		wg                   sync.WaitGroup
+	)
+	wg.Add(3)
+	go func() {
+		defer wg.Done()
+		statusOut, statusErr, _ = b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "status")
+	}()
+	go func() {
+		defer wg.Done()
+		sumOut, sumErr, _ = b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "summary")
+	}()
+	go func() {
+		defer wg.Done()
+		failOut, failErr, _ = b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "failures", "15")
+	}()
+	wg.Wait()
 
+	sumText := combineOut(sumOut, sumErr)
+	sumText = strings.ReplaceAll(sumText, "source=sshd -T available, showing parsed file result", "配置来源: sshd_config 文件解析 (sshd -T 可用)")
+	sumText = strings.ReplaceAll(sumText, "source=file-parse", "配置来源: sshd_config 文件解析")
+	sumText = strings.ReplaceAll(sumText, "<unset>", "未显式配置 (沿用系统默认)")
 	snap := SSHSnapshot{
-		SummaryText: combineOut(sumOut, sumErr),
+		SummaryText: sumText,
 		FailuresRaw: combineOut(failOut, failErr),
 	}
 	lines := strings.Split(combineOut(statusOut, statusErr), "\n")
@@ -485,15 +530,40 @@ func (b *Backend) LoadStorageVisual() string {
 }
 
 func (b *Backend) LoadSMBStatus() string {
-	storageBlock := b.LoadStorageVisual()
-	s1, e1, _ := b.Exec.Run(b.ScriptPath("scripts/rl-smb-manage.sh"), "status")
-	s2, e2, _ := b.Exec.Run(b.ScriptPath("scripts/rl-smb-manage.sh"), "shares")
-	s3, e3, _ := b.Exec.Run(b.ScriptPath("scripts/rl-smb-manage.sh"), "list")
+	var (
+		storageBlock       string
+		s1, e1, s2, e2     string
+		s3, e3             string
+		err3               error
+		wg                 sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		storageBlock = b.LoadStorageVisual()
+	}()
+	go func() {
+		defer wg.Done()
+		s1, e1, _ = b.Exec.Run(b.ScriptPath("scripts/rl-smb-manage.sh"), "status")
+	}()
+	go func() {
+		defer wg.Done()
+		s2, e2, _ = b.Exec.Run(b.ScriptPath("scripts/rl-smb-manage.sh"), "shares")
+	}()
+	go func() {
+		defer wg.Done()
+		s3, e3, err3 = b.Exec.Run(b.ScriptPath("scripts/rl-smb-manage.sh"), "list")
+	}()
+	wg.Wait()
+	smbUsersOut := combineOut(s3, e3)
+	if err3 != nil && os.Geteuid() != 0 && (strings.Contains(smbUsersOut, "pdbedit") || strings.TrimSpace(smbUsersOut) == "") {
+		smbUsersOut = infoStyle.Render("ℹ 当前为非 root 权限，需 sudo/root 权限读取 SMB 账号列表")
+	}
 	return fmt.Sprintf("%s\n\n%s\n%s\n\n%s\n%s\n\n%s\n%s",
 		storageBlock,
 		sectionTitleStyle.Render("[SMB 服务]"), combineOut(s1, e1),
 		sectionTitleStyle.Render("[共享目录]"), combineOut(s2, e2),
-		sectionTitleStyle.Render("[SMB 账号]"), combineOut(s3, e3))
+		sectionTitleStyle.Render("[SMB 账号]"), smbUsersOut)
 }
 
 func (b *Backend) LoadLogs(tab int) string {
@@ -522,6 +592,9 @@ func (b *Backend) LoadActions() string {
 
 func (b *Backend) RunBackup(username, format string) (string, error) {
 	if err := ValidateUsername(username); err != nil {
+		return err.Error(), err
+	}
+	if err := ValidateBackupFormat(format); err != nil {
 		return err.Error(), err
 	}
 	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-backup-run.sh"), "--format", format, username)
@@ -719,6 +792,9 @@ func (b *Backend) ApplyGPUPreset(username, preset, gpuIDs string) (string, error
 		err := errors.New("预设策略必须是 shared / single-gpu / multi-gpu / cpu-only")
 		return err.Error(), err
 	}
+	if err := ValidateGPUIDs(gpuIDs); err != nil {
+		return err.Error(), err
+	}
 	args := []string{b.ScriptPath("scripts/rl-ops-center.sh"), "gpu-apply", username, preset}
 	if strings.TrimSpace(gpuIDs) != "" {
 		args = append(args, strings.TrimSpace(gpuIDs))
@@ -750,6 +826,11 @@ func (b *Backend) RunBackupCleanup(keep string) (string, error) {
 	keep = strings.TrimSpace(keep)
 	if keep == "" {
 		keep = "5"
+	}
+	n, err := strconv.Atoi(keep)
+	if err != nil || n < 1 || n > 365 {
+		verr := fmt.Errorf("保留份数必须是 1-365 的整数: %q", keep)
+		return verr.Error(), verr
 	}
 	stdout, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "backup-cleanup", "", keep)
 	return combineOut(stdout, stderr), err

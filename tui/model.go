@@ -2,6 +2,7 @@ package main
 
 import (
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
@@ -93,8 +94,10 @@ type backupLoadedMsg struct {
 }
 
 type textViewLoadedMsg struct {
-	target viewID
-	text   string
+	target     viewID
+	tab        int
+	monitorGPU bool
+	text       string
 }
 
 type actionDoneMsg struct {
@@ -207,13 +210,33 @@ func (m model) tickCmd() tea.Cmd {
 
 func (m model) loadDashboardCmd() tea.Cmd {
 	return func() tea.Msg {
-		rep, raw, err := m.backend.LoadDoctor()
+		var (
+			rep     DoctorReport
+			raw     string
+			err     error
+			users   []ManagedUser
+			sshSnap SSHSnapshot
+			wg      sync.WaitGroup
+		)
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			rep, raw, err = m.backend.LoadDoctor()
+		}()
+		go func() {
+			defer wg.Done()
+			users, _ = m.backend.LoadUsers()
+		}()
+		go func() {
+			defer wg.Done()
+			sshSnap = m.backend.LoadSSHSnapshot()
+		}()
+		wg.Wait()
+
 		errStr := ""
 		if err != nil && raw == "" && len(rep.Checks) == 0 {
 			errStr = err.Error()
 		}
-		users, _ := m.backend.LoadUsers()
-		sshSnap := m.backend.LoadSSHSnapshot()
 		return dashboardLoadedMsg{
 			doctor:      rep,
 			doctorRaw:   raw,
@@ -227,12 +250,34 @@ func (m model) loadDashboardCmd() tea.Cmd {
 
 func (m model) loadUserDetailCmd(username string) tea.Cmd {
 	return func() tea.Msg {
+		var (
+			detail, quota, resource, backup string
+			wg                              sync.WaitGroup
+		)
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			detail = m.backend.LoadUserInfo(username)
+		}()
+		go func() {
+			defer wg.Done()
+			quota = m.backend.LoadUserQuota(username)
+		}()
+		go func() {
+			defer wg.Done()
+			resource = m.backend.LoadUserResource(username)
+		}()
+		go func() {
+			defer wg.Done()
+			backup = m.backend.LoadBackupUserStatus(username)
+		}()
+		wg.Wait()
 		return userDetailMsg{
 			username: username,
-			detail:   m.backend.LoadUserInfo(username),
-			quota:    m.backend.LoadUserQuota(username),
-			resource: m.backend.LoadUserResource(username),
-			backup:   m.backend.LoadBackupUserStatus(username),
+			detail:   detail,
+			quota:    quota,
+			resource: resource,
+			backup:   backup,
 		}
 	}
 }
@@ -247,13 +292,14 @@ func (m model) loadBackupCmd() tea.Cmd {
 }
 
 func (m model) loadTextViewCmd(target viewID, logTab int) tea.Cmd {
+	monitorGPU := m.monitorGPU
 	return func() tea.Msg {
 		var txt string
 		switch target {
 		case viewSMB:
 			txt = m.backend.LoadSMBStatus()
 		case viewMonitor:
-			if m.monitorGPU {
+			if monitorGPU {
 				txt = m.backend.LoadGPUStatus()
 			} else {
 				pm := readProcMetrics()
@@ -266,7 +312,7 @@ func (m model) loadTextViewCmd(target viewID, logTab int) tea.Cmd {
 		case viewReports:
 			txt = m.backend.LoadReport(logTab)
 		}
-		return textViewLoadedMsg{target: target, text: txt}
+		return textViewLoadedMsg{target: target, tab: logTab, monitorGPU: monitorGPU, text: txt}
 	}
 }
 

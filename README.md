@@ -13,6 +13,7 @@ Ubuntu/Debian 多用户服务器运维管理工具。项目采用 **Go Bubble Te
   - 用户生命周期：`bash run.sh user <list|create|info|disable|enable|passwd|delete|quota|resource> ...`
   - 高压缩备份：`bash run.sh backup <run|status|list|verify|schedules|all> [--format zstd|squashfs|cram|xz|rsync]`
   - SSH 防爆破守卫：`bash run.sh ssh <status|summary|failures|check|record-failure|unban|configure-policy> ...`
+  - 报告 / GPU / 运维中心：`bash run.sh report <summary|quota|resource|jobs|audit|export>`、`bash run.sh gpu <status|presets|get|apply>`、`bash run.sh ops <subcmd>`
 
 ```bash
 bash run.sh
@@ -21,9 +22,10 @@ bash run.sh
 ## 核心特性与近期优化
 
 ### 1. Bubble Tea 全屏 TUI (`tui/`)
-- 基于 `github.com/charmbracelet/bubbletea`、`bubbles` 与 `lipgloss` 构建。
-- 整合 8 大运维视图：概览与体检仪表盘、用户管理（搜索/详情/配额/资源/密码/启停/安全删除）、高压缩备份中心、SSH 防爆破守卫、SMB 与共享、系统实时监控、审计与日志、动作注册表与经典 CLI 无缝切换 (`c`)。
-- `tui_manager.sh` 自动探测或缓存编译 `um-tui`，并在无 Go 工具链时平滑回退到修复后的 Bash TUI。
+- 基于 `github.com/charmbracelet/bubbletea`、`bubbles` 与 `lipgloss` 构建，支持键盘快捷键与鼠标点击/滚轮交互。
+- 整合 9 大运维视图：`1 概览仪表盘`、`2 用户管理`（搜索/详情/配额/资源/密码/启停/安全删除）、`3 备份与压缩`、`4 SSH 防爆破`、`5 存储与 SMB`、`6 监控与 GPU`（含 GPU 预设调度）、`7 审计与高危`、`8 运维与定时`、`9 报告与作业`（纯文本/Markdown 导出），并支持无缝切换至经典 CLI (`c`)。
+- 采用 `sync.WaitGroup` 并发采集只读指标、标签页过期消息丢弃机制、CJK 终端宽字符边界裁剪（`EastAsianWidth = false`）与严格输入校验（用户名/IP/配额/CPU/内存/备份格式/GPU 卡号）。
+- `tui_manager.sh` 自动探测或缓存编译 `um-tui`，并在无 Go 工具链时平滑回退到修复后的 Bash TUI（已补齐 `backup_excludes.sh` / `backup_verify.sh` 模块加载）。
 
 ### 2. 高压缩备份与强校验契约 (`lib/backup_core.sh`, `lib/backup_verify.sh`)
 - 支持 `zstd` (`.tar.zst` 默认)、`squashfs` (`.sqfs`)、`cram` (`.cramfs`，缺少 `mkfs.cramfs` 时自动降级至 `squashfs`/`zstd`)、`xz` (`.tar.xz`) 与传统 `rsync` 目录增量策略。
@@ -39,7 +41,8 @@ bash run.sh
 
 | 脚本 | 用途 |
 |---|---|
-| `scripts/rl.sh` | 统一运维命令行分发器（`doctor` / `user` / `backup` / `ssh` / `smb` / `quota` / `resource` / `audit` / `hosts` / `actions`） |
+| `scripts/rl.sh` | 统一运维命令行分发器（`doctor` / `user` / `backup` / `ssh` / `smb` / `quota` / `resource` / `audit` / `hosts` / `report` / `gpu` / `ops` / `actions`） |
+| `scripts/rl-ops-center.sh` | 扩展运维中心（原生 Markdown 运维报告、GPU 状态与预设调度、systemd 定时任务、备份保留策略、网络防火墙与高危审计） |
 | `scripts/rl-doctor.sh` | 压缩工具链、TUI 二进制、SSH Banner/封禁策略与运行目录健康体检（支持 `--json`） |
 | `scripts/rl-ssh-guard.sh` | SSH 登录前提示、IP 3 次失败封禁 5 分钟状态机、PAM/Fail2ban 联动与解封工具 |
 | `scripts/rl-user-manage.sh` | 用户详情 (`info`)、停用/恢复 (`disable`/`enable`)、改密 (`passwd`) 与安全删除 (`delete --yes --backup`) |
@@ -61,7 +64,7 @@ bash run.sh
 运行 Go Bubble Tea TUI 测试与静态检查：
 
 ```bash
-cd tui && go vet ./... && go test -v ./...
+cd tui && go vet ./... && CGO_ENABLED=1 go test -race -v ./...
 ```
 
 运行完整分级回归：

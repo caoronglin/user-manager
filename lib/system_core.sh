@@ -164,9 +164,9 @@ show_memory_info() {
     # 显示系统内存概览
     echo -e "  ${C_RESET}━━━ 系统内存概览 ━━━${C_RESET}"
     local total_mem free_mem used_mem
-    total_mem=$(free -h 2>/dev/null | awk '/^Mem:/{print $2}')
-    used_mem=$(free -h 2>/dev/null | awk '/^Mem:/{print $3}')
-    free_mem=$(free -h 2>/dev/null | awk '/^Mem:/{print $4}')
+    total_mem=$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $2}')
+    used_mem=$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $3}')
+    free_mem=$(LC_ALL=C free -h 2>/dev/null | awk '/^Mem:/{print $4}')
 
     draw_info_card "总内存:" "$total_mem" "$C_BGREEN"
     draw_info_card "已使用:" "$used_mem"
@@ -174,9 +174,9 @@ show_memory_info() {
 
     # 显示 Swap 信息
     local swap_total swap_used swap_free
-    swap_total=$(free -h 2>/dev/null | awk '/^Swap:/{print $2}')
-    swap_used=$(free -h 2>/dev/null | awk '/^Swap:/{print $3}')
-    swap_free=$(free -h 2>/dev/null | awk '/^Swap:/{print $4}')
+    swap_total=$(LC_ALL=C free -h 2>/dev/null | awk '/^Swap:/{print $2}')
+    swap_used=$(LC_ALL=C free -h 2>/dev/null | awk '/^Swap:/{print $3}')
+    swap_free=$(LC_ALL=C free -h 2>/dev/null | awk '/^Swap:/{print $4}')
 
     if [[ "$swap_total" != "0B" ]] && [[ -n "$swap_total" ]]; then
         draw_info_card "Swap总量:" "$swap_total"
