@@ -605,3 +605,35 @@ func TestCompactHeaderWithLoadingAndLongHostnameFits80x24(t *testing.T) {
 		}
 	}
 }
+
+func TestViewportNaNPercentAndUsersRowNotMutated(t *testing.T) {
+	b := NewBackend("/tmp/fake-root")
+	b.Exec = &fakeExecutor{}
+	m := newInitialModel(b)
+	m.width = 120
+	m.height = 30
+	m.activeView = viewDashboard
+	m.users = []ManagedUser{
+		{Username: "alice", UID: "1001", Status: "active", Home: "/mnt/data01/alice", Shell: "/bin/bash", Groups: "users"},
+	}
+	// Render dashboard first so sidebar renders navActiveStyle with Width(19)
+	_ = m.View()
+
+	// Now switch to users and ensure selected row does not wrap to 19 chars
+	m.activeView = viewUsers
+	m.resizeViewport()
+	renderedUsers := stripANSI(m.View())
+	if !strings.Contains(renderedUsers, "▸ alice") || strings.Contains(renderedUsers, "▸ alice\n") {
+		t.Fatalf("expected active user row on single line, got:\n%s", renderedUsers)
+	}
+
+	// Trigger viewport.Height + 1 lines edge case where bubbles ScrollPercent() returns NaN
+	m.activeView = viewSMB
+	m.resizeViewport()
+	m.smbText = strings.Repeat("line\n", m.viewport.Height)
+	m.syncViewportContent()
+	renderedSMB := stripANSI(m.View())
+	if strings.Contains(renderedSMB, "-9223372036854775808") || strings.Contains(renderedSMB, "NaN") {
+		t.Fatalf("viewport percentage overflowed on NaN:\n%s", renderedSMB)
+	}
+}

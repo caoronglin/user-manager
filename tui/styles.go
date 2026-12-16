@@ -221,6 +221,19 @@ func padRightWidth(s string, width int) string {
 	return t
 }
 
+// padLeftWidth left-pads s to an exact terminal cell width (CJK-aware).
+func padLeftWidth(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	t := truncateWidth(s, width)
+	w := runewidth.StringWidth(t)
+	if w < width {
+		return strings.Repeat(" ", width-w) + t
+	}
+	return t
+}
+
 // fitPanelLines clamps every line to innerW visual cells and caps total lines to innerH
 // so nested CLI output can never overflow panel borders or push the header off-screen.
 func fitPanelLines(raw string, innerW, innerH int) string {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -78,12 +79,12 @@ func (m model) renderDashboardView(w, h int) string {
 		colW := (w - 3) / 2
 		rColW := w - colW - 3
 		innerH := max(8, h-2)
-		lBox := panelStyle.Width(colW).Height(innerH).Render(fitPanelLines(left.String(), colW-4, innerH))
-		rBox := panelStyle.Width(rColW).Height(innerH).Render(fitPanelLines(right.String(), rColW-4, innerH))
+		lBox := panelStyle.Copy().Width(colW).Height(innerH).Render(fitPanelLines(left.String(), colW-4, innerH))
+		rBox := panelStyle.Copy().Width(rColW).Height(innerH).Render(fitPanelLines(right.String(), rColW-4, innerH))
 		return lipgloss.JoinHorizontal(lipgloss.Top, lBox, " ", rBox)
 	}
 	innerH := max(8, h-2)
-	return panelStyle.Width(w).Height(innerH).Render(fitPanelLines(right.String()+"\n\n"+left.String(), w-4, innerH))
+	return panelStyle.Copy().Width(w).Height(innerH).Render(fitPanelLines(right.String()+"\n\n"+left.String(), w-4, innerH))
 }
 
 func (m model) renderUsersView(w, h int) string {
@@ -129,7 +130,7 @@ func (m model) renderUsersView(w, h int) string {
 				truncateWidth(u.Home, homeColW),
 			)
 			if i == m.userCursor {
-				list.WriteString(navActiveStyle.Render("▸ "+rowText) + "\n")
+				list.WriteString(navActiveStyle.Copy().Render("▸ "+rowText) + "\n")
 			} else {
 				list.WriteString("  " + rowText + "\n")
 			}
@@ -173,13 +174,13 @@ func (m model) renderUsersView(w, h int) string {
 		rightW := w - leftW - 3
 		innerH := max(8, h-2)
 		return lipgloss.JoinHorizontal(lipgloss.Top,
-			panelStyle.Width(leftW).Height(innerH).Render(fitPanelLines(list.String(), leftW-4, innerH)),
+			panelStyle.Copy().Width(leftW).Height(innerH).Render(fitPanelLines(list.String(), leftW-4, innerH)),
 			" ",
-			panelStyle.Width(rightW).Height(innerH).Render(fitPanelLines(detail.String(), rightW-4, innerH)),
+			panelStyle.Copy().Width(rightW).Height(innerH).Render(fitPanelLines(detail.String(), rightW-4, innerH)),
 		)
 	}
 	innerH := max(8, h-2)
-	return panelStyle.Width(w).Height(innerH).Render(fitPanelLines(list.String()+"\n"+detail.String(), w-4, innerH))
+	return panelStyle.Copy().Width(w).Height(innerH).Render(fitPanelLines(list.String()+"\n"+detail.String(), w-4, innerH))
 }
 
 func (m model) renderBackupView(w, h int) string {
@@ -215,19 +216,19 @@ func (m model) renderBackupView(w, h int) string {
 	right.WriteString(cleanAndColorizeOutput(nonEmpty(m.backupUserDetail, "未选中用户，按 b 指定用户执行备份。")))
 
 	topInnerH := 5
-	topBox := panelStyle.Width(w).Height(topInnerH).Render(fitPanelLines(out.String(), w-4, topInnerH))
+	topBox := panelStyle.Copy().Width(w).Height(topInnerH).Render(fitPanelLines(out.String(), w-4, topInnerH))
 	botInnerH := max(6, h-topInnerH-4)
 	if w >= 100 {
 		colW := (w - 3) / 2
 		rColW := w - colW - 3
 		cols := lipgloss.JoinHorizontal(lipgloss.Top,
-			panelStyle.Width(colW).Height(botInnerH).Render(fitPanelLines(left.String(), colW-4, botInnerH)),
+			panelStyle.Copy().Width(colW).Height(botInnerH).Render(fitPanelLines(left.String(), colW-4, botInnerH)),
 			" ",
-			panelStyle.Width(rColW).Height(botInnerH).Render(fitPanelLines(right.String(), rColW-4, botInnerH)),
+			panelStyle.Copy().Width(rColW).Height(botInnerH).Render(fitPanelLines(right.String(), rColW-4, botInnerH)),
 		)
 		return lipgloss.JoinVertical(lipgloss.Left, topBox, cols)
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, topBox, panelStyle.Width(w).Height(botInnerH).Render(fitPanelLines(left.String()+"\n\n"+right.String(), w-4, botInnerH)))
+	return lipgloss.JoinVertical(lipgloss.Left, topBox, panelStyle.Copy().Width(w).Height(botInnerH).Render(fitPanelLines(left.String()+"\n\n"+right.String(), w-4, botInnerH)))
 }
 
 func (m model) renderSSHView(w, h int) string {
@@ -258,19 +259,19 @@ func (m model) renderSSHView(w, h int) string {
 	right.WriteString(cleanAndColorizeOutput(nonEmpty(m.sshSnap.FailuresRaw, "暂无最近认证失败日志")))
 
 	topInnerH := 4
-	topBox := panelStyle.Width(w).Height(topInnerH).Render(fitPanelLines(top.String(), w-4, topInnerH))
+	topBox := panelStyle.Copy().Width(w).Height(topInnerH).Render(fitPanelLines(top.String(), w-4, topInnerH))
 	botInnerH := max(6, h-topInnerH-4)
 	if w >= 100 {
 		colW := (w - 3) / 2
 		rColW := w - colW - 3
 		cols := lipgloss.JoinHorizontal(lipgloss.Top,
-			panelStyle.Width(colW).Height(botInnerH).Render(fitPanelLines(left.String(), colW-4, botInnerH)),
+			panelStyle.Copy().Width(colW).Height(botInnerH).Render(fitPanelLines(left.String(), colW-4, botInnerH)),
 			" ",
-			panelStyle.Width(rColW).Height(botInnerH).Render(fitPanelLines(right.String(), rColW-4, botInnerH)),
+			panelStyle.Copy().Width(rColW).Height(botInnerH).Render(fitPanelLines(right.String(), rColW-4, botInnerH)),
 		)
 		return lipgloss.JoinVertical(lipgloss.Left, topBox, cols)
 	}
-	return lipgloss.JoinVertical(lipgloss.Left, topBox, panelStyle.Width(w).Height(botInnerH).Render(fitPanelLines(left.String()+"\n\n"+right.String(), w-4, botInnerH)))
+	return lipgloss.JoinVertical(lipgloss.Left, topBox, panelStyle.Copy().Width(w).Height(botInnerH).Render(fitPanelLines(left.String()+"\n\n"+right.String(), w-4, botInnerH)))
 }
 
 func (m model) renderLogTabsHeader() string {
@@ -346,7 +347,11 @@ func (m model) renderOpsTabsHeader() string {
 
 func (m model) renderViewportView(title string, vpContent string, w, h int, hint string) string {
 	var b strings.Builder
-	pct := int(m.viewport.ScrollPercent() * 100)
+	sp := m.viewport.ScrollPercent()
+	pct := 100
+	if !math.IsNaN(sp) && !math.IsInf(sp, 0) {
+		pct = max(0, min(100, int(sp*100+0.5)))
+	}
 	b.WriteString(sectionTitleStyle.Render(title))
 	if hint != "" {
 		b.WriteString("   " + hint)
@@ -355,7 +360,7 @@ func (m model) renderViewportView(title string, vpContent string, w, h int, hint
 	b.WriteString("\n" + mutedStyle.Render(strings.Repeat("─", max(20, w-4))) + "\n")
 	b.WriteString(vpContent)
 	innerH := max(6, h-2)
-	return panelStyle.Width(w).Height(innerH).Render(fitPanelLines(b.String(), w-4, innerH))
+	return panelStyle.Copy().Width(w).Height(innerH).Render(fitPanelLines(b.String(), w-4, innerH))
 }
 
 func (m model) renderHelpOverlay() string {
@@ -382,7 +387,7 @@ func (m model) renderHelpOverlay() string {
 	boxW := min(82, max(50, m.width-8))
 	innerW := max(30, boxW-6)
 	innerH := max(10, m.height-6)
-	box := modalStyle.Width(boxW).Render(fitPanelLines(b.String(), innerW, innerH))
+	box := modalStyle.Copy().Width(boxW).Render(fitPanelLines(b.String(), innerW, innerH))
 	return lipgloss.Place(max(40, m.width), max(20, m.height), lipgloss.Center, lipgloss.Center, box,
 		lipgloss.WithWhitespaceChars(" "))
 }
@@ -456,7 +461,7 @@ func (m model) View() string {
 	if lipgloss.Width(headerLine) > innerHeaderW {
 		headerLine = truncateWidth(stripANSI(headerLine), innerHeaderW)
 	}
-	header := headerStyle.Width(maxW).Render(headerLine)
+	header := headerStyle.Copy().Width(maxW).Render(headerLine)
 
 	cw := m.contentWidth()
 	ch := m.contentHeight()
@@ -497,16 +502,16 @@ func (m model) View() string {
 		side.WriteString(sectionTitleStyle.Render("导航视图") + "\n\n")
 		for i, lbl := range navLabels {
 			if viewID(i) == m.activeView {
-				side.WriteString(navActiveStyle.Width(19).Render(lbl) + "\n")
+				side.WriteString(navActiveStyle.Copy().Width(19).Render(lbl) + "\n")
 			} else {
-				side.WriteString(navItemStyle.Width(19).Render(lbl) + "\n")
+				side.WriteString(navItemStyle.Copy().Width(19).Render(lbl) + "\n")
 			}
 		}
 		side.WriteString("\n" + mutedStyle.Render("Tab / 1-9 切换") + "\n")
 		side.WriteString(mutedStyle.Render("? 快捷键帮助") + "\n")
 		side.WriteString(mutedStyle.Render("c 经典交互菜单") + "\n")
 		side.WriteString(mutedStyle.Render("Q 退出 TUI"))
-		sidebar := sidebarStyle.Width(22).Height(max(10, ch-2)).Render(side.String())
+		sidebar := sidebarStyle.Copy().Width(22).Height(max(10, ch-2)).Render(side.String())
 		mainArea = lipgloss.JoinHorizontal(lipgloss.Top, sidebar, " ", bodyContent)
 	} else {
 		var tabs []string
@@ -542,7 +547,7 @@ func (m model) View() string {
 	if lipgloss.Width(footerText) > maxW-2 {
 		footerText = truncateWidth(stripANSI(footerText), maxW-2)
 	}
-	footer := footerStyle.Width(maxW).Render(footerText)
+	footer := footerStyle.Copy().Width(maxW).Render(footerText)
 
 	screen := lipgloss.JoinVertical(lipgloss.Left, header, mainArea+toastBar, footer)
 	if m.showHelp {
@@ -574,7 +579,7 @@ func (m model) renderModalOverlay() string {
 		b.WriteString(line + "\n")
 	}
 	b.WriteString("\n" + mutedStyle.Render(truncateWidth("[Enter] 确认   [Tab] 切换   [Esc] 取消", innerW)))
-	box := modalStyle.Width(boxW).Render(b.String())
+	box := modalStyle.Copy().Width(boxW).Render(b.String())
 	return lipgloss.Place(max(40, m.width), max(20, m.height), lipgloss.Center, lipgloss.Center, box,
 		lipgloss.WithWhitespaceChars(" "))
 }

@@ -507,7 +507,14 @@ func (b *Backend) LoadStorageVisual() string {
 	}
 	var lines []string
 	lines = append(lines, sectionTitleStyle.Render("磁盘存储空间与配额状态"))
-	lines = append(lines, mutedStyle.Render(fmt.Sprintf("%-8s %-14s %-18s %10s %10s  %s", "盘符", "挂载点", "使用率", "已用", "可用", "配额状态")))
+	lines = append(lines, mutedStyle.Render(fmt.Sprintf("%s %s %s %s %s  %s",
+		padRightWidth("盘符", 8),
+		padRightWidth("挂载点", 14),
+		padRightWidth("使用率", 18),
+		padLeftWidth("已用", 10),
+		padLeftWidth("可用", 10),
+		"配额状态",
+	)))
 	for _, raw := range strings.Split(strings.TrimSpace(stdout), "\n") {
 		cols := strings.Split(raw, "\t")
 		if len(cols) < 8 {
@@ -515,16 +522,26 @@ func (b *Backend) LoadStorageVisual() string {
 		}
 		label, mp, state, qstate := cols[0], cols[1], cols[2], cols[7]
 		if state != "mounted" {
-			lines = append(lines, fmt.Sprintf("%-8s %-14s %-18s %10s %10s  %s",
-				label, truncateWidth(mp, 14), mutedStyle.Render("未挂载"), "-", "-", mutedStyle.Render("—")))
+			lines = append(lines, fmt.Sprintf("%s %s %s %s %s  %s",
+				padRightWidth(label, 8),
+				padRightWidth(mp, 14),
+				mutedStyle.Render(padRightWidth("未挂载", 18)),
+				padLeftWidth("-", 10),
+				padLeftWidth("-", 10),
+				mutedStyle.Render("—")))
 			continue
 		}
 		used, _ := strconv.ParseInt(cols[4], 10, 64)
 		avail, _ := strconv.ParseInt(cols[5], 10, 64)
 		pct, _ := strconv.ParseFloat(cols[6], 64)
 		qBadge := renderStatusPill(qstate)
-		lines = append(lines, fmt.Sprintf("%-8s %-14s %s %10s %10s  %s",
-			label, truncateWidth(mp, 14), renderProgressBar(pct, 12), formatBytes(used), formatBytes(avail), qBadge))
+		lines = append(lines, fmt.Sprintf("%s %s %s %s %s  %s",
+			padRightWidth(label, 8),
+			padRightWidth(mp, 14),
+			renderProgressBar(pct, 12),
+			padLeftWidth(formatBytes(used), 10),
+			padLeftWidth(formatBytes(avail), 10),
+			qBadge))
 	}
 	return strings.Join(lines, "\n")
 }
