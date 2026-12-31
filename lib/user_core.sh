@@ -1351,8 +1351,7 @@ GENEOF
     local cron_line="0 3 */${interval_days} * * $script_path"
 
     # 移除旧任务
-    rewrite_root_crontab_without_literal "$script_path" >/dev/null 2>&1 || true
-    if append_root_crontab_line "$cron_line"; then
+    if set_root_crontab_script_line "$script_path" "$cron_line"; then
         echo ""
         msg_ok "定时密码轮换已配置"
         draw_info_card "执行频率:" "每 ${interval_days} 天，凌晨 3:00"
@@ -1373,11 +1372,17 @@ remove_password_rotation() {
     draw_header "移除定时密码轮换"
 
     # 从 crontab 移除
-    rewrite_root_crontab_without_literal "$script_path" >/dev/null 2>&1 || true
+    if ! rewrite_root_crontab_without_literal "$script_path"; then
+        msg_err "无法更新管理员定时任务；未删除对应脚本"
+        return 1
+    fi
 
     # 删除脚本
     if [[ -f "$script_path" ]]; then
-        priv_rm -f "$script_path"
+        priv_rm -f "$script_path" || {
+            msg_err "定时条目已移除，但未能移除脚本"
+            return 1
+        }
         msg_ok "已删除轮换脚本"
     fi
 

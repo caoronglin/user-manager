@@ -186,14 +186,16 @@ ablation_backup_cleanup_retention() {
     mkdir -p "$bdir"
     local i
     for i in 1 2 3 4 5 6 7; do
-        touch -d "2026-01-0${i} 00:00:00" "$bdir/alice_2026010${i}.tar.zst"
-        touch -d "2026-01-0${i} 00:00:00" "$bdir/alice_2026010${i}.tar.zst.sha256"
+        touch -d "$((20 - i)) days ago" "$bdir/full_2026010${i}.tar.zst"
+        touch -d "$((20 - i)) days ago" "$bdir/full_2026010${i}.tar.zst.sha256"
     done
+    touch "$bdir/alice_legacy.tar.zst"
     local plan
     plan=$(BACKUP_BASE="$TMP_WORK/backups" USER_MANAGER_BACKUP_RETENTION_DAYS=0 bash scripts/rl-ops-center.sh backup-cleanup alice 3) || return 1
-    [[ $(grep -c '候选:' <<<"$plan") == 4 ]] &&
-        [[ "$plan" == *'alice_20260101.tar.zst'* && "$plan" != *'alice_20260107.tar.zst'* ]] &&
-        [[ "$(find "$bdir" -name '*.tar.zst' | wc -l | tr -d ' ')" == 7 ]] &&
+    [[ "$plan" == *'自动策略未覆盖的归档: 1 份'* && "$plan" != *'候选:'*'alice_legacy'* ]] &&
+        [[ $(grep -c '候选:' <<<"$plan") == 4 ]] &&
+        [[ "$plan" == *'full_20260101.tar.zst'* && "$plan" != *'full_20260107.tar.zst'* ]] &&
+        [[ "$(find "$bdir" -name '*.tar.zst' | wc -l | tr -d ' ')" == 8 ]] &&
         [[ "$(find "$bdir" -name '*.sha256' | wc -l | tr -d ' ')" == 7 ]]
 }
 check_case "ABLATION" "备份保留策略预览准确保留最新 3 份且不删除任何归档与校验文件" ablation_backup_cleanup_retention

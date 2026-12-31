@@ -58,3 +58,42 @@ if (
 ); then exit 1; fi
 [[ -f "$tmp/fresh/bin/conda" ]]
 echo "PASS: installer exit status wins even with a partial binary; partial files are preserved"
+
+# Simulate cron exclusively through a fixture file; never read or install a host crontab.
+source "$LIB_DIR/system_core.sh"
+state="$tmp/fake-cron"
+target="/usr/local/bin/backup_user_alice.sh"
+unrelated="0 3 * * * /some/other/program"
+comment="# commented $target"
+printf '%s\n' "$unrelated" "$comment" "0 1 * * * $target" >"$state"
+before=$(cat "$state")
+calls="$tmp/install-calls"
+priv_crontab() {
+    if [[ "$1" == -l ]]; then
+        case "${cron_mode:-ok}" in
+        denied)
+            echo 'no permission' >&2
+            return 1
+            ;;
+        absent)
+            echo 'no crontab for root' >&2
+            return 1
+            ;;
+        esac
+        cat "$state"
+    else
+        echo install >>"$calls"
+        cat >"$state"
+    fi
+}
+if cron_mode=denied set_root_crontab_script_line "$target" "0 5 * * * $target" 2>/dev/null; then exit 1; fi
+[[ "$(cat "$state")" == "$before" && ! -e "$calls" ]]
+set_root_crontab_script_line "$target" "0 5 * * * $target"
+[[ "$(wc -l <"$calls")" -eq 1 && "$(cat "$state")" == "$(printf '%s\n' "$unrelated" "$comment" "0 5 * * * $target")" ]]
+move_root_crontab_script "$target" "/usr/local/bin/new.sh"
+[[ "$(tail -n 1 "$state")" == '0 5 * * * /usr/local/bin/new.sh' ]]
+rewrite_root_crontab_without_literal '/usr/local/bin/new.sh'
+[[ "$(cat "$state")" == "$(printf '%s\n' "$unrelated" "$comment")" ]]
+cron_mode=absent set_root_crontab_script_line "$target" "0 5 * * * $target"
+[[ "$(cat "$state")" == "0 5 * * * $target" ]]
+echo "PASS: denied cron reads make no writes; a known empty table works; one install preserves unrelated tasks and comments"

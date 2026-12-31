@@ -853,8 +853,7 @@ GENEOF
     msg_step "配置定时任务..."
     local cron_line="$cron_expr $script_path"
 
-    rewrite_root_crontab_without_literal "$script_path" >/dev/null 2>&1 || true
-    if append_root_crontab_line "$cron_line"; then
+    if set_root_crontab_script_line "$script_path" "$cron_line"; then
         echo ""
         msg_ok "定时备份任务配置成功"
         draw_info_card "备份时间:" "每天 ${backup_hour}:00"
@@ -902,6 +901,11 @@ backup_retention_preview() {
         if [[ "$size" =~ ^[0-9]+$ ]]; then total=$((total + size)); fi
         printf '候选: %q  已分配字节=%s  时间=%s\n' "$path" "$size" "${stamp%%.*}"
     done
+    local unmanaged
+    unmanaged=$(find "$base" -mindepth 1 -maxdepth 1 -type f \
+        ! -name 'full_*' ! -name 'inc_*' ! -name 'auto_*' ! -name '.*' ! -name '*.tmp*' \
+        \( -name '*.tar.zst' -o -name '*.tar.xz' -o -name '*.sqfs' -o -name '*.cramfs' \) -printf x | wc -c)
+    printf '自动策略未覆盖的归档: %d 份（不计入候选、不自动删除）。\n' "$unmanaged"
     printf '快照总数: %s；候选占用上限估算: %s 字节（硬链接/共享块会降低实际释放量）。\n' "$count" "$total"
 }
 
@@ -1144,11 +1148,17 @@ remove_backup_schedule() {
     msg_step "移除定时备份任务..."
 
     # 从 crontab 移除
-    rewrite_root_crontab_without_literal "$script_path" >/dev/null 2>&1 || true
+    if ! rewrite_root_crontab_without_literal "$script_path"; then
+        msg_err "无法更新管理员定时任务；未删除对应脚本"
+        return 1
+    fi
 
     # 删除备份脚本
     if [[ -f "$script_path" ]]; then
-        priv_rm -f "$script_path"
+        priv_rm -f "$script_path" || {
+            msg_err "定时条目已移除，但未能移除脚本"
+            return 1
+        }
         msg_ok "已删除备份脚本: $script_path"
     fi
 
