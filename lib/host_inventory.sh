@@ -387,9 +387,20 @@ host_inventory_get() {
 }
 
 host_inventory_list() {
-    local id
+    local id selection
+    local -a ids
+    if (($# == 0)); then
+        ids=("${HOST_INVENTORY_IDS[@]}")
+    else
+        (($# == 1)) && [[ -n "$1" ]] || return 2
+        selection="$(host_inventory_resolve "$1")" || {
+            _host_inventory_error "筛选条件无匹配、格式错误或超出单次上限"
+            return 2
+        }
+        mapfile -t ids <<<"$selection"
+    fi
     printf '%s\n' "$HOST_INVENTORY_HEADER"
-    for id in "${HOST_INVENTORY_IDS[@]}"; do
+    for id in "${ids[@]}"; do
         printf '%s|%s|%s|%s|%s|%s|%s|%s|%s\n' \
             "$id" "${HOST_DISPLAY_NAME[$id]}" "${HOST_PROVIDER[$id]}" "${HOST_ADDRESS[$id]}" \
             "${HOST_PORT[$id]}" "${HOST_USER[$id]}" "${HOST_GROUPS[$id]}" "${HOST_TAGS[$id]}" \
@@ -397,19 +408,17 @@ host_inventory_list() {
     done
 }
 
-_host_inventory_in_group() {
-    local groups="$1" wanted="$2" group
-    local IFS=','
-    for group in $groups; do [[ "$group" == "$wanted" ]] && return 0; done
-    return 1
+_host_inventory_contains_label() {
+    # Both the CSV and wanted label have already been validated as ASCII tokens.
+    [[ ",$1," == *",$2,"* ]]
 }
 
 host_inventory_resolve() {
     local selector="${1:-local}" id wanted count=0
     case "$selector" in
     all) wanted='' ;;
-    group:*)
-        wanted="${selector#group:}"
+    group:* | tag:*)
+        wanted="${selector#*:}"
         [[ "$wanted" =~ ^[A-Za-z0-9._-]+$ ]] || return 1
         ;;
     host:*)
@@ -424,7 +433,8 @@ host_inventory_resolve() {
     for id in "${HOST_INVENTORY_IDS[@]}"; do
         [[ "${HOST_ENABLED[$id]:-false}" == "true" ]] || continue
         case "$selector" in
-        all) ;; group:*) _host_inventory_in_group "${HOST_GROUPS[$id]}" "$wanted" || continue ;;
+        all) ;; group:*) _host_inventory_contains_label "${HOST_GROUPS[$id]}" "$wanted" || continue ;;
+        tag:*) _host_inventory_contains_label "${HOST_TAGS[$id]}" "$wanted" || continue ;;
         host:*) [[ "$id" == "$wanted" ]] || continue ;; *) [[ "$id" == "$wanted" ]] || continue ;;
         esac
         ((count += 1))

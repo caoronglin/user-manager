@@ -16,6 +16,7 @@ P1_SCRIPTS=(
     test_action_registry.sh
     test_audit_integration.sh
     test_backup_core.sh
+    test_backup_inventory_scenarios.sh
     test_bootstrap_integration.sh
     test_env_core.sh
     test_gpu_core.sh

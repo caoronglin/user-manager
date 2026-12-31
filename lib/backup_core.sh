@@ -772,7 +772,7 @@ CS_FILE="\$BACKUP_ROOT/.checksums/\$USER/\$(basename "\$BACKUP_TARGET").sha256"
 if [ -f "\$BACKUP_TARGET" ]; then
     (cd "\$BACKUP_ROOT/\$USER" && sha256sum "\$(basename "\$BACKUP_TARGET")") > "\${CS_FILE}.tmp.\$\$" && mv -f "\${CS_FILE}.tmp.\$\$" "\$CS_FILE"
 elif [ -d "\$BACKUP_TARGET" ]; then
-    (cd "\$BACKUP_TARGET" && find . -type f ! -name '*.sha256' -exec sha256sum {} +) > "\${CS_FILE}.tmp.\$\$" && mv -f "\${CS_FILE}.tmp.\$\$" "\$CS_FILE"
+    (cd "\$BACKUP_TARGET" && find . -type f -exec sha256sum -- {} +) > "\${CS_FILE}.tmp.\$\$" && mv -f "\${CS_FILE}.tmp.\$\$" "\$CS_FILE"
 fi
 [ -f "\$CS_FILE" ] && log_msg "校验文件已生成: \$CS_FILE"
 
@@ -1515,7 +1515,7 @@ if [[ \$rc -eq 0 ]]; then
         if [[ -f "\$user_backup_target" ]]; then
             (cd "\$BATCH_DIR" && sha256sum "\$(basename "\$user_backup_target")") > "\${cs_file}.tmp.\$\$" && mv -f "\${cs_file}.tmp.\$\$" "\$cs_file"
         else
-            (cd "\$user_backup_target" && find . -type f ! -name '*.sha256' -exec sha256sum {} +) > "\${cs_file}.tmp.\$\$" && mv -f "\${cs_file}.tmp.\$\$" "\$cs_file"
+            (cd "\$user_backup_target" && find . -type f -exec sha256sum -- {} +) > "\${cs_file}.tmp.\$\$" && mv -f "\${cs_file}.tmp.\$\$" "\$cs_file"
         fi
     fi
     bsize=\$(du -sh "\$user_backup_target" 2>/dev/null | cut -f1)

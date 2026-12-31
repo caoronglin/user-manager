@@ -73,9 +73,13 @@ bash scripts/rl-hosts.sh --known-hosts /secure/path/known_hosts validate
 
 ```bash
 bash scripts/rl-hosts.sh validate
-bash scripts/rl-hosts.sh list
+bash scripts/rl-hosts.sh list                   # 完整配置，含停用主机
+bash scripts/rl-hosts.sh list tag:rack-a        # 仅列出启用且具有精确标签 rack-a 的主机
 bash scripts/rl-hosts.sh probe group:gpu --dry-run
+bash scripts/rl-hosts.sh gpu tag:rack-a --dry-run
 ```
+
+不带筛选的 `list` 保留所有行。带筛选时，`list`、`probe` 和 `gpu` 共用同一组选取规则：`all`、`group:组`、`tag:标签`、`host:ID` 或裸 ID。它们按清单顺序只选启用主机，标签区分大小写并按完整字段精确匹配。未匹配或超过单次目标上限时退出码为 2，筛选清单不会输出部分结果。列清单和试运行都不会连接远端。手动给出的 `--inventory` 和 `--known-hosts` 相对路径以调用者的当前目录为准。
 
 实际只读探测：
 

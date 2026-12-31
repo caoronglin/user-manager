@@ -22,11 +22,11 @@ rl_usage() {
   -h, --help            显示帮助
 
 命令:
-  list                              列出主机清单
+  list [host-id|group:组|tag:标签|all] 列出清单；指定筛选时仅列启用主机
   validate                          校验主机清单
-  probe [host-id|group:组|all] [--dry-run]
+  probe [host-id|group:组|tag:标签|all] [--dry-run]
                                     系统能力探测
-  gpu [host-id|group:组|all] [--dry-run]
+  gpu [host-id|group:组|tag:标签|all] [--dry-run]
                                     GPU 只读摘要
 
 退出码: 0=成功，1=部分失败，2=参数/计划错误，4=不支持，5/6=Provider 错误。
@@ -36,19 +36,19 @@ EOF
 while (($# > 0)); do
     case "$1" in
     --inventory)
-        (($# >= 2)) || {
+        [[ -n "${2:-}" && "$2" != -* ]] || {
             rl_usage >&2
             exit 2
         }
-        rl_inventory="$2"
+        if [[ "$2" == /* ]]; then rl_inventory="$2"; else rl_inventory="$PWD/$2"; fi
         shift 2
         ;;
     --known-hosts)
-        (($# >= 2)) || {
+        [[ -n "${2:-}" && "$2" != -* ]] || {
             rl_usage >&2
             exit 2
         }
-        rl_known_hosts="$2"
+        if [[ "$2" == /* ]]; then rl_known_hosts="$2"; else rl_known_hosts="$PWD/$2"; fi
         shift 2
         ;;
     -h | --help)
@@ -89,11 +89,11 @@ else host_inventory_load; fi
 action_register_defaults_once
 case "$rl_command" in
 list)
-    (($# == 0)) || {
+    (($# <= 1)) || {
         rl_usage >&2
         exit 2
     }
-    host_inventory_list
+    host_inventory_list "$@"
     ;;
 validate)
     (($# == 0)) || {
