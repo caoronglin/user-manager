@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 )
 
@@ -148,6 +149,29 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m model) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
+	case "ctrl+g":
+		for i := range m.inputs {
+			if m.inputs[i].EchoMode == textinput.EchoPassword {
+				password, err := GeneratePassword()
+				if err != nil {
+					m.modalErr = "安全随机生成失败"
+					return m, nil
+				}
+				m.inputs[i].SetValue(password)
+				m.revealSecret = false
+				m.modalErr = ""
+				return m, nil
+			}
+		}
+		return m, nil
+	case "ctrl+e":
+		for i := range m.inputs {
+			if m.inputs[i].EchoMode == textinput.EchoPassword {
+				m.revealSecret = !m.revealSecret
+				return m, nil
+			}
+		}
+		return m, nil
 	case "ctrl+c":
 		m.clearModalSecrets()
 		return m, tea.Quit
@@ -194,7 +218,11 @@ func (m model) submitModal() (tea.Model, tea.Cmd) {
 	target := m.modalTarget
 	vals := make([]string, len(m.inputs))
 	for i, in := range m.inputs {
-		vals[i] = strings.TrimSpace(in.Value())
+		if in.EchoMode == textinput.EchoPassword {
+			vals[i] = in.Value()
+		} else {
+			vals[i] = strings.TrimSpace(in.Value())
+		}
 	}
 
 	switch kind {
@@ -212,8 +240,8 @@ func (m model) submitModal() (tea.Model, tea.Cmd) {
 			m.modalErr = err.Error()
 			return m, nil
 		}
-		if len(vals[1]) < 8 {
-			m.modalErr = "密码长度至少 8 位"
+		if err := ValidatePassword(vals[1]); err != nil {
+			m.modalErr = err.Error()
 			return m, nil
 		}
 		if err := ValidateHomeDir(vals[2]); err != nil {
@@ -231,8 +259,8 @@ func (m model) submitModal() (tea.Model, tea.Cmd) {
 		})
 
 	case modalSetPassword:
-		if len(vals[0]) < 8 {
-			m.modalErr = "密码长度至少 8 位"
+		if err := ValidatePassword(vals[0]); err != nil {
+			m.modalErr = err.Error()
 			return m, nil
 		}
 		newPass := vals[0]
@@ -453,8 +481,8 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.switchView(viewLogs)
 		case "n":
 			return m.openModal(modalCreateUser, "新建托管用户", "密码通过标准输入安全传递，不落入进程命令行", "",
-				modalFieldSpec{label: "用户名", placeholder: "alice"},
-				modalFieldSpec{label: "密码", placeholder: "至少8位强密码", secret: true},
+				modalFieldSpec{label: "用户名", placeholder: "Alice_01"},
+				modalFieldSpec{label: "密码", placeholder: "非空 / Ctrl+G 随机生成", secret: true},
 				modalFieldSpec{label: "主目录", placeholder: "/home/alice"},
 				modalFieldSpec{label: "Miniforge(y/n)", initial: "n"},
 			), nil
@@ -464,7 +492,7 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				def = u.Username
 			}
 			return m.openModal(modalBackupUser, "执行高压缩备份 ("+m.backupFormats[m.backupFmtIdx]+")", "输入要备份的用户名", "",
-				modalFieldSpec{label: "用户名", initial: def, placeholder: "alice"},
+				modalFieldSpec{label: "用户名", initial: def, placeholder: "Alice_01"},
 			), nil
 		case "s":
 			m.loading = true
@@ -476,6 +504,9 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case viewUsers:
 		switch key {
+		case "i":
+			m.reportTab = 5
+			return m.switchView(viewReports)
 		case "q", "esc":
 			return m.switchView(viewDashboard)
 		case "up", "k":
@@ -525,15 +556,15 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			), nil
 		case "n":
 			return m.openModal(modalCreateUser, "新建托管用户", "密码通过标准输入安全传递，不落入进程命令行", "",
-				modalFieldSpec{label: "用户名", placeholder: "alice"},
-				modalFieldSpec{label: "密码", placeholder: "至少8位强密码", secret: true},
+				modalFieldSpec{label: "用户名", placeholder: "Alice_01"},
+				modalFieldSpec{label: "密码", placeholder: "非空 / Ctrl+G 随机生成", secret: true},
 				modalFieldSpec{label: "主目录", placeholder: "/home/alice"},
 				modalFieldSpec{label: "Miniforge(y/n)", initial: "n"},
 			), nil
 		case "p":
 			if u, ok := m.selectedUser(); ok {
 				return m.openModal(modalSetPassword, "修改用户密码 — "+u.Username, "将同步修改 Linux 与 SMB 密码（通过 stdin 安全传递）", u.Username,
-					modalFieldSpec{label: "新密码", placeholder: "至少8位强密码", secret: true},
+					modalFieldSpec{label: "新密码", placeholder: "非空 / Ctrl+G 随机生成", secret: true},
 				), nil
 			}
 		case "g", "u":
@@ -592,7 +623,7 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				def = u.Username
 			}
 			return m.openModal(modalBackupUser, "执行高压缩备份 ("+m.backupFormats[m.backupFmtIdx]+")", "支持 zstd / squashfs / cram / xz / rsync", "",
-				modalFieldSpec{label: "用户名", initial: def, placeholder: "alice"},
+				modalFieldSpec{label: "用户名", initial: def, placeholder: "Alice_01"},
 			), nil
 		case "v":
 			m.loading = true
@@ -604,6 +635,9 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case viewSSH:
 		switch key {
+		case "f":
+			m.logTab = 5
+			return m.switchView(viewLogs)
 		case "q", "esc":
 			return m.switchView(viewDashboard)
 		case "p":
@@ -634,7 +668,7 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		if key == "p" {
 			return m.openModal(modalApplyGPU, "应用用户 GPU 预设调度策略", "支持 shared / single-gpu / multi-gpu / cpu-only（自动写入高危审计）", "",
-				modalFieldSpec{label: "用户名", placeholder: "alice"},
+				modalFieldSpec{label: "用户名", placeholder: "Alice_01"},
 				modalFieldSpec{label: "预设策略", placeholder: "shared / single-gpu / multi-gpu / cpu-only"},
 				modalFieldSpec{label: "GPU 卡号列表 (可选)", placeholder: "0 或 0,1"},
 			), nil
@@ -654,6 +688,10 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case viewLogs:
 		switch key {
+		case "f":
+			m.logTab = 5
+			m.loading = true
+			return m, tea.Batch(m.spinner.Tick, m.loadTextViewCmd(viewLogs, m.logTab))
 		case "q", "esc":
 			return m.switchView(viewDashboard)
 		case "f1", "a":
@@ -720,6 +758,10 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case viewReports:
 		switch key {
+		case "i":
+			m.reportTab = 5
+			m.loading = true
+			return m, tea.Batch(m.spinner.Tick, m.loadTextViewCmd(viewReports, m.reportTab))
 		case "q", "esc":
 			return m.switchView(viewDashboard)
 		case "s":

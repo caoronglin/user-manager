@@ -179,18 +179,18 @@ configure_condarc_for_user() {
         # 创建默认配置
         cat >"$condarc_path" <<EOF
 channels:
-  - defaults
   - conda-forge
   - bioconda
+  - defaults
+channel_priority: strict
 show_channel_urls: true
 default_channels:
   - ${mirror}/pkgs/main
   - ${mirror}/pkgs/r
-  - ${mirror}/pkgs/msys2
 custom_channels:
   conda-forge: ${mirror}/cloud
   pytorch: ${mirror}/cloud
-  bioconda: ${mirror}/cloud/bioconda
+  bioconda: ${mirror}/cloud
 auto_activate_base: false
 EOF
     else

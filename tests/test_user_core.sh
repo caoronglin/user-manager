@@ -116,7 +116,7 @@ fi
 
 test_start "get_random_password: 获取随机密码"
 password=$(get_random_password 2>/dev/null || echo "")
-if [[ -n "$password" && ${#password} -eq 8 ]]; then
+if [[ -n "$password" && ${#password} -eq 35 ]]; then
     test_pass
 else
     test_fail "应该返回有效的密码"
@@ -131,10 +131,10 @@ PASSWORD_POOL_FILE="$PASSWORD_POOL_DIR/password_pool.txt"
 mkdir -p "$PASSWORD_POOL_DIR"
 first_run_password_output=$(get_random_password 2>/dev/null || true)
 first_run_line_count=$(printf '%s\n' "$first_run_password_output" | wc -l | tr -d ' ')
-if [[ "$first_run_line_count" == "1" && "$first_run_password_output" =~ ^[A-Z]{3}[a-z][0-9]{3}[!@#$%^\&*?]$ ]]; then
+if [[ "$first_run_line_count" == "1" && "$first_run_password_output" =~ ^Aa![0-9a-f]{32}$ ]]; then
     test_pass
 else
-    test_fail "空池首跑应只返回 1 行 8 位密码，实际输出: $first_run_password_output"
+    test_fail "应只返回一行 35 位随机密码且不暴露密码到日志"
 fi
 PASSWORD_POOL_DIR="$old_password_pool_dir"
 PASSWORD_POOL_FILE="$old_password_pool_file"

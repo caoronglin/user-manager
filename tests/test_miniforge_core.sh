@@ -91,7 +91,7 @@ generate_condarc "$condarc_dir" >/dev/null
 condarc_body="$(cat "$condarc_dir/.condarc" 2>/dev/null)"
 if [[ "$condarc_body" == *"https://mirrors.cernet.edu.cn/anaconda/pkgs/main"* ]] &&
     [[ "$condarc_body" == *"https://mirrors.cernet.edu.cn/anaconda/cloud"* ]] &&
-    [[ "$condarc_body" == *"https://mirrors.cernet.edu.cn/anaconda/cloud/bioconda"* ]]; then
+    [[ "$condarc_body" == *"bioconda: https://mirrors.cernet.edu.cn/anaconda/cloud"* ]]; then
     test_pass
 else
     test_fail ".condarc 未使用当前镜像源: $condarc_body"

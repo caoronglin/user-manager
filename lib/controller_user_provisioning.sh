@@ -34,7 +34,7 @@ create_or_assign_user() {
     # 密码选择
     echo ""
     msg_info "密码设置方式:"
-    draw_menu_item 1 "从密码池随机选择（推荐）"
+    draw_menu_item 1 "安全随机生成（推荐）"
     draw_menu_item 2 "手动输入密码"
     draw_prompt
     read -r pass_option
@@ -45,21 +45,21 @@ create_or_assign_user() {
     1)
         password=$(get_random_password)
         if [[ -z "$password" ]]; then
-            msg_err "无法从密码池获取密码"
+            msg_err "无法安全生成密码"
             release_lock
             return 1
         fi
         if show_passwords_enabled; then
-            msg_ok "已从密码池随机选择密码: ${C_BOLD}$password${C_RESET}"
+            msg_ok "已安全随机生成密码: ${C_BOLD}$password${C_RESET}"
         else
-            msg_ok "已从密码池随机选择密码（已隐藏输出，设置 SHOW_PASSWORDS=1 可显示）"
+            msg_ok "已安全随机生成密码（已隐藏输出，设置 SHOW_PASSWORDS=1 可显示）"
         fi
         ;;
     2)
-        read -rsp "  请输入密码 (至少8位): " password
+        IFS= read -rsp "  请输入密码 (非空): " password
         echo
-        if ((${#password} < 8)); then
-            msg_err "密码长度至少需要8个字符"
+        if [[ -z "$password" || "$password" == *$'\r'* ]]; then
+            msg_err "密码不能为空或含回车"
             release_lock
             return 1
         fi

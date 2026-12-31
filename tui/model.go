@@ -163,13 +163,14 @@ type model struct {
 	viewport    viewport.Model
 
 	// Modal prompt state
-	modal       modalKind
-	modalTitle  string
-	modalHint   string
-	modalErr    string
-	inputs      []textinput.Model
-	inputFocus  int
-	modalTarget string
+	modal        modalKind
+	modalTitle   string
+	modalHint    string
+	revealSecret bool
+	modalErr     string
+	inputs       []textinput.Model
+	inputFocus   int
+	modalTarget  string
 }
 
 func newInitialModel(b *Backend) model {
@@ -391,6 +392,7 @@ func (m model) openModal(kind modalKind, title, hint, target string, prompts ...
 	m.modalTitle = title
 	m.modalHint = hint
 	m.modalErr = ""
+	m.revealSecret = false
 	m.modalTarget = target
 	m.inputFocus = 0
 	m.inputs = make([]textinput.Model, len(prompts))

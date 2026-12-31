@@ -15,6 +15,7 @@ rl_usage() {
 子命令:
   status                    查看 SSH 防爆破状态与被封禁 IP 列表
   summary                   查看 sshd 安全基线配置摘要
+  jails [名称]              查看实际 Fail2ban jail 与被封 IP（无权限时明确提示）
   failures [行数]           查看最近 SSH 认证失败日志 (默认 20)
   check <IP>                检查指定 IP 是否处于 5 分钟封禁期
   record-failure <IP>       记录一次 SSH 密码失败（第3次起返回"已失败3次，该IP将被封禁5分钟"）
@@ -45,6 +46,10 @@ shift
 case "$subcmd" in
 status)
     security_baseline_ssh_guard_status "${1:-}" || exit $?
+    ;;
+jails)
+    (($# <= 1)) || exit 2
+    security_baseline_fail2ban_readonly "${1:-all}" || exit $?
     ;;
 summary)
     security_baseline_sshd_summary || exit $?

@@ -121,7 +121,7 @@ func (m model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m.handleMonitorMouse(msg.X, msg.Y, bx, by)
 	case viewLogs:
 		return m.handleTabBarMouse(msg.X, msg.Y, bx, by, "审计与诊断", []struct{ key, name string }{
-			{"a", "审计"}, {"s", "SSH"}, {"h", "配额"}, {"d", "体检"}, {"x", "高危"},
+			{"a", "审计"}, {"s", "SSH"}, {"h", "配额"}, {"d", "体检"}, {"x", "高危"}, {"f", "封禁"},
 		}, m.logTab, func(idx int) (tea.Model, tea.Cmd) {
 			m.logTab = idx
 			m.loading = true
@@ -475,7 +475,7 @@ func (m model) handleTabBarMouse(x, y, bx, by int, title string, items []struct{
 
 func (m model) handleReportsMouse(x, y, bx, by int) (tea.Model, tea.Cmd) {
 	items := []struct{ key, name string }{
-		{"s", "综合"}, {"d", "配额"}, {"u", "资源"}, {"a", "审计"}, {"j", "作业"},
+		{"s", "综合"}, {"d", "配额"}, {"u", "资源"}, {"a", "审计"}, {"j", "作业"}, {"i", "ulimit"},
 	}
 	if y != by+1 {
 		return m, nil

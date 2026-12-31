@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/lipgloss"
 )
 
@@ -158,7 +159,7 @@ func (m model) renderUsersView(w, h int) string {
 		}
 		detail.WriteString("\n" + sectionTitleStyle.Render("操作键位") + "\n")
 		detail.WriteString("  " + keyHintStyle.Render("n") + " 新建  " +
-			keyHintStyle.Render("p") + " 改密码  " +
+			keyHintStyle.Render("p") + " 改密码  " + keyHintStyle.Render("i") + " ulimit  " +
 			keyHintStyle.Render("g") + " 改配额  " +
 			keyHintStyle.Render("l") + " CPU/内存限制\n")
 		detail.WriteString("  " + keyHintStyle.Render("x") + " 停用/恢复账号  " +
@@ -199,7 +200,7 @@ func (m model) renderBackupView(w, h int) string {
 		keyHintStyle.Render("f") + " 切换格式   " +
 		keyHintStyle.Render("b") + " 立即备份   " +
 		keyHintStyle.Render("v") + " SHA256校验   " +
-		keyHintStyle.Render("r") + " 刷新")
+		keyHintStyle.Render("f") + " Fail2ban 详情   " + keyHintStyle.Render("r") + " 刷新")
 
 	var left strings.Builder
 	left.WriteString(sectionTitleStyle.Render("已备份用户与定时计划") + "\n")
@@ -284,6 +285,7 @@ func (m model) renderLogTabsHeader() string {
 		{"h", "配额"},
 		{"d", "体检"},
 		{"x", "高危"},
+		{"f", "封禁"},
 	}
 	var parts []string
 	for i, lb := range labels {
@@ -307,6 +309,7 @@ func (m model) renderReportTabsHeader() string {
 		{"u", "资源"},
 		{"a", "审计"},
 		{"j", "作业"},
+		{"i", "ulimit"},
 	}
 	var parts []string
 	for i, lb := range labels {
@@ -571,12 +574,22 @@ func (m model) renderModalOverlay() string {
 		b.WriteString("\n" + modalErrorStyle.Render(truncateWidth("✖ "+m.modalErr, innerW)) + "\n")
 	}
 	b.WriteString("\n")
+	hasSecret := false
 	for _, in := range m.inputs {
+		if in.EchoMode == textinput.EchoPassword {
+			hasSecret = true
+			if m.revealSecret {
+				in.EchoMode = textinput.EchoNormal
+			}
+		}
 		line := in.View()
 		if lipgloss.Width(line) > innerW {
 			line = truncateWidth(stripANSI(line), innerW)
 		}
 		b.WriteString(line + "\n")
+	}
+	if hasSecret {
+		b.WriteString(mutedStyle.Render("Ctrl+G 随机生成 · Ctrl+E 显示/隐藏") + "\n")
 	}
 	b.WriteString("\n" + mutedStyle.Render(truncateWidth("[Enter] 确认   [Tab] 切换   [Esc] 取消", innerW)))
 	box := modalStyle.Copy().Width(boxW).Render(b.String())

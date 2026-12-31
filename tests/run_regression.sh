@@ -17,6 +17,7 @@ P1_SCRIPTS=(
     test_audit_integration.sh
     test_backup_core.sh
     test_backup_inventory_scenarios.sh
+    test_hpc_scenarios.sh
     test_bootstrap_integration.sh
     test_env_core.sh
     test_gpu_core.sh
@@ -444,6 +445,7 @@ run_p1() {
         bash "$SCRIPT_DIR/test_backup_core.sh"
 
     run_step "P1 backup and offline inventory scenarios" bash "$SCRIPT_DIR/test_backup_inventory_scenarios.sh"
+    run_step "P1 HPC offline scenarios" bash "$SCRIPT_DIR/test_hpc_scenarios.sh"
 
     run_step "P1 VM core" env \
         SUDO_NONINTERACTIVE=1 \

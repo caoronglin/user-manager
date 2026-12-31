@@ -115,84 +115,11 @@ generate_password_pool() {
 # 从密码池中获取一个随机且未使用过的密码
 # 自动生成新池（如果不存在），追踪已用密码避免重复
 get_random_password() {
-    local pool_dir="${PASSWORD_POOL_DIR}"
-    mkdir -p "$pool_dir"
-
-    # 原子消费：对整个密码池目录加排他锁，避免并发取到同一密码。
-    local pool_lock="$pool_dir/.password_pool.lock"
-    if command -v flock >/dev/null 2>&1; then
-        exec 9>>"$pool_lock" || return 1
-        flock -x 9 || {
-            exec 9>&-
-            return 1
-        }
-        trap 'flock -u 9 2>/dev/null; exec 9>&- 2>/dev/null' RETURN
-    fi
-
-    # 查找最新的密码池文件
-    local pool_file
-    pool_file=$(ls -t "$pool_dir"/password_pool_*.txt 2>/dev/null | head -1)
-
-    # 如果没有密码池或最新池为空，生成新池
-    if [[ -z "$pool_file" ]] || [[ ! -f "$pool_file" ]] || [[ $(wc -l <"$pool_file" 2>/dev/null) -lt 1 ]]; then
-        pool_file=$(generate_password_pool 2>/dev/null | tail -n 1) || return 1
-        [[ -f "$pool_file" ]] || return 1
-    fi
-
-    local used_file="${pool_file%.txt}.used"
-    touch "$used_file" 2>/dev/null || true
-
-    local total_passwords
-    total_passwords=$(wc -l <"$pool_file")
-
-    # 获取已使用的密码数量
-    local used_count
-    used_count=$(wc -l <"$used_file" 2>/dev/null || echo 0)
-
-    # 如果所有密码都已使用，生成新池
-    if ((used_count >= total_passwords)); then
-        msg_warn "当前密码池已耗尽，生成新密码池..." >&2
-        pool_file=$(generate_password_pool 2>/dev/null | tail -n 1) || return 1
-        [[ -f "$pool_file" ]] || return 1
-        used_file="${pool_file%.txt}.used"
-        touch "$used_file" 2>/dev/null || true
-        total_passwords=$(wc -l <"$pool_file")
-    fi
-
-    # 在未使用的密码中随机选取
-    local selected_password=""
-    local max_attempts=200
-    local attempt=0
-
-    while [[ -z "$selected_password" ]] && ((attempt < max_attempts)); do
-        local random_line
-        random_line=$(shuf -i 1-"$total_passwords" -n 1)
-        local candidate
-        candidate=$(sed -n "${random_line}p" "$pool_file" 2>/dev/null)
-
-        if [[ -n "$candidate" ]]; then
-            # 检查是否已被使用
-            if ! grep -qxF "$candidate" "$used_file" 2>/dev/null; then
-                selected_password="$candidate"
-                echo "$candidate" >>"$used_file"
-            fi
-        fi
-        ((attempt++))
-    done
-
-    if [[ -z "$selected_password" ]]; then
-        msg_err "无法获取未使用的密码，自动生成新密码池..." >&2
-        pool_file=$(generate_password_pool 2>/dev/null | tail -n 1) || return 1
-        [[ -f "$pool_file" ]] || return 1
-        used_file="${pool_file%.txt}.used"
-        touch "$used_file" 2>/dev/null || true
-        total_passwords=$(wc -l <"$pool_file")
-        random_line=$(shuf -i 1-"$total_passwords" -n 1)
-        selected_password=$(sed -n "${random_line}p" "$pool_file")
-        echo "$selected_password" >>"$used_file"
-    fi
-
-    echo "$selected_password"
+    # CSPRNG; never write a generated credential to a pool or log.
+    local token
+    token=$(openssl rand -hex 16) || return 1
+    [[ "$token" =~ ^[0-9a-f]{32}$ ]] || return 1
+    printf 'Aa!%s\n' "$token"
 }
 
 # 清理旧的密码池文件，只保留最近 N 个
@@ -441,6 +368,15 @@ create_user() {
         msg_err "主目录不能为空"
         return 1
     }
+
+    if ! validate_username "$username" || [[ "${username,,}" == root ]]; then
+        msg_err "用户名无效或为保留账户"
+        return 1
+    fi
+    if [[ "$password" == *$'\n'* || "$password" == *$'\r'* ]]; then
+        msg_err "密码不支持换行"
+        return 1
+    fi
 
     # 路径安全验证
     if declare -f validate_path_safety &>/dev/null; then

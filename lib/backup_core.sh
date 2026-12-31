@@ -778,29 +778,26 @@ fi
 
 # ── 安全清理超期旧备份（最少保留 MIN_KEEP 个） ──
 log_msg "开始清理旧备份..."
-EXPIRED_LIST=\$(find "\$BACKUP_ROOT/\$USER" -maxdepth 1 \\( -type d -o -type f \\) \\
-    \\( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \\) ! -name '*.sha256' \\
-    -mtime +"$retention_days" -print 2>/dev/null | sort -r)
-if [ -n "\$EXPIRED_LIST" ]; then
-    TOTAL_BACKUPS=\$(find "\$BACKUP_ROOT/\$USER" -maxdepth 1 \\( -type d -o -type f \\) \\
-        \\( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \\) ! -name '*.sha256' 2>/dev/null | wc -l)
-    EXPIRED_COUNT=\$(echo "\$EXPIRED_LIST" | wc -l)
-    KEEP_COUNT=\$((TOTAL_BACKUPS - EXPIRED_COUNT))
-    if [ "\$KEEP_COUNT" -lt "\$MIN_KEEP" ]; then
-        SKIP_COUNT=\$((MIN_KEEP - KEEP_COUNT))
-        EXPIRED_LIST=\$(echo "\$EXPIRED_LIST" | tail -n +\$((SKIP_COUNT + 1)))
-    fi
-    CLEANED=0
-    while IFS= read -r bitem; do
-        [ -z "\$bitem" ] && continue
-        if [ "\$bitem" = "\$BACKUP_ROOT/\$USER"/* ]; then
-            rm -rf "\$bitem" 2>> "\$LOG_FILE" && {
-                rm -f "\$BACKUP_ROOT/.checksums/\$USER/\$(basename "\$bitem").sha256" 2>/dev/null || true
-                CLEANED=\$((CLEANED + 1))
-            }
+if [ -s "\$CS_FILE" ]; then
+    mapfile -d '' -t ITEMS < <(find "\$BACKUP_ROOT/\$USER" -mindepth 1 -maxdepth 1 \\( -type d -o -type f \\) \\
+        \\( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \\) ! -name '*.sha256' ! -name '*.tmp*' ! -name '*.log' \\
+        -printf '%T@ %p\\0' | sort -z -nr)
+    IDX=0
+    for row in "\${ITEMS[@]}"; do
+        bitem="\${row#* }"
+        IDX=\$((IDX + 1))
+        [ "\$IDX" -gt "\$MIN_KEEP" ] || continue
+        [ "\$bitem" != "\$BACKUP_TARGET" ] || continue
+        [ -n "\$(find "\$bitem" -maxdepth 0 -mtime "+\$RETENTION_DAYS" -printf x)" ] || continue
+        if rm -rf -- "\$bitem"; then
+            rm -f -- "\$BACKUP_ROOT/.checksums/\$USER/\$(basename "\$bitem").sha256"
+            log_msg "已按保留策略清理旧备份: \$bitem"
+        else
+            log_msg "旧备份清理失败: \$bitem"
         fi
-    done <<< "\$EXPIRED_LIST"
-    log_msg "清理完成: \$CLEANED 个旧备份"
+    done
+else
+    log_msg "校验清单缺失或为空，本次跳过历史备份自动清理"
 fi
 
 # ── 日志轮转（超过10MB） ──
@@ -845,6 +842,32 @@ GENEOF
 }
 
 # ============================================================
+# Preview retention using actual mtimes, not lexicographic names. The selected
+# entries are only known direct backup children; data/log/partial/symlink ignored.
+backup_retention_preview() {
+    local dir="$1" days="$2" keep="$3" base item row stamp path size count=0 total=0
+    days=$(_backup_core_bounded_uint "$days" 36500) || return 2
+    keep=$(_backup_core_bounded_uint "$keep" 1000) || return 2
+    [[ -n "$dir" && -d "$dir" && ! -L "$dir" ]] || { printf '无法读取指定的备份目录\n' >&2; return 1; }
+    base=$(realpath -e -- "$dir") || return 1
+    [[ "$base" != / && "$base" != /home && "$base" != /mnt ]] || return 2
+    printf '备份位置: %s\n保留最近 %s 份且保留 %s 天以内的数据；预览不删除。\n' "$base" "$keep" "$days"
+    local -a rows=()
+    mapfile -d '' -t rows < <(find "$base" -mindepth 1 -maxdepth 1 \( -type f -o -type d \) \
+        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' -o -name 'pre_restore_*' \) \
+        ! -name '*.sha256' ! -name '*.tmp*' ! -name '*.log' -printf '%T@ %p\0' | sort -z -nr)
+    for row in "${rows[@]}"; do
+        stamp="${row%% *}"; path="${row#* }"; count=$((count + 1))
+        if ((count <= keep)); then continue; fi
+        # Find -mtime +N retains completed N-day intervals.
+        if [[ -z $(find "$path" -maxdepth 0 -mtime "+$days" -printf x) ]]; then continue; fi
+        size=$(du -s -B1 -- "$path" 2>/dev/null | cut -f1) || size=unknown
+        if [[ "$size" =~ ^[0-9]+$ ]]; then total=$((total + size)); fi
+        printf '候选: %q  已分配字节=%s  时间=%s\n' "$path" "$size" "${stamp%%.*}"
+    done
+    printf '快照总数: %s；候选占用上限估算: %s 字节（硬链接/共享块会降低实际释放量）。\n' "$count" "$total"
+}
+
 # 13. _safe_cleanup_backups - 安全清理旧备份
 # ============================================================
 _safe_cleanup_backups() {
@@ -881,38 +904,31 @@ _safe_cleanup_backups() {
         ;;
     esac
 
-    local cleanup_list
-    cleanup_list=$(find "$user_backup_dir" -maxdepth 1 \( -type d -o -type f \) \
-        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) ! -name '*.sha256' \
-        -mtime "+${retention_days}" -print 2>/dev/null | sort -r)
-
-    if [[ -z "$cleanup_list" ]]; then
-        return 0
-    fi
-
-    local total_backups
-    total_backups=$(find "$user_backup_dir" -maxdepth 1 \( -type d -o -type f \) \
-        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) ! -name '*.sha256' 2>/dev/null | wc -l)
-
-    local keep_count=$((total_backups - $(echo "$cleanup_list" | wc -l)))
-    if ((keep_count < min_keep)); then
-        cleanup_list=$(echo "$cleanup_list" | tail -n +$((min_keep - keep_count + 1)))
-        [[ -z "$cleanup_list" ]] && return 0
-    fi
+    local -a rows=() cleanup_rows=()
+    local row backup_index=0 candidate
+    mapfile -d '' -t rows < <(find "$canonical" -mindepth 1 -maxdepth 1 \( -type d -o -type f \) \
+        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) ! -name '*.sha256' ! -name '*.tmp*' ! -name '*.log' \
+        -printf '%T@ %p\0' | sort -z -nr)
+    for row in "${rows[@]}"; do
+        candidate="${row#* }"
+        backup_index=$((backup_index + 1))
+        if ((backup_index <= min_keep)); then continue; fi
+        [[ -n $(find "$candidate" -maxdepth 0 -mtime "+$retention_days" -printf x) ]] || continue
+        cleanup_rows+=("$candidate")
+    done
 
     local cleaned=0 freed=0 owner_uname
     owner_uname=$(basename "$user_backup_dir")
     local backup_item
-    while IFS= read -r backup_item; do
-        [[ -z "$backup_item" ]] && continue
+    for backup_item in "${cleanup_rows[@]}"; do
         local bsize
         bsize=$(du -sb "$backup_item" 2>/dev/null | cut -f1)
-        freed=$((freed + ${bsize:-0}))
-        if rm -rf "$backup_item" 2>/dev/null; then
+        if rm -rf -- "$backup_item" 2>/dev/null; then
+            freed=$((freed + ${bsize:-0}))
             rm -f -- "${CHECKSUM_DIR:-$BACKUP_ROOT/.checksums}/$owner_uname/$(basename "$backup_item")${CHECKSUM_SUFFIX:-.sha256}" 2>/dev/null || true
             ((cleaned += 1))
         fi
-    done <<<"$cleanup_list"
+    done
 
     if ((cleaned > 0)); then
         msg_ok "清理旧备份: $cleaned 个, 释放 $(bytes_to_human "$freed")"

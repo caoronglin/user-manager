@@ -122,7 +122,7 @@ passwd)
     record_user_event "$target_user" "passwd" "CLI 密码更新" "" "" "" || true
     echo "已更新用户 $target_user 密码"
     if ((use_random == 1)); then
-        echo "已使用随机密码池生成新密码（请通过安全渠道分发）"
+        echo "已安全生成新密码（请通过安全渠道分发）"
     fi
     ;;
 delete)

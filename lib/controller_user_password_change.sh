@@ -38,7 +38,7 @@ _change_single_user_password() {
 
     echo ""
     msg_info "密码修改方式:"
-    draw_menu_item 1 "从密码池随机选择（推荐）"
+    draw_menu_item 1 "安全随机生成（推荐）"
     draw_menu_item 2 "手动输入密码"
     draw_prompt
     read -r pass_option
@@ -48,13 +48,13 @@ _change_single_user_password() {
     1)
         newpass=$(get_random_password)
         if [[ -z "$newpass" ]]; then
-            msg_err "无法从密码池获取密码"
+            msg_err "无法安全生成密码"
             return 1
         fi
-        msg_ok "已从密码池随机选择密码"
+        msg_ok "已安全随机生成密码"
         ;;
     2)
-        read -rsp "  新密码 (≥8位): " newpass
+        IFS= read -rsp "  新密码 (非空): " newpass
         echo
         if ! _validate_password_strength "$newpass"; then
             return 1
@@ -186,26 +186,8 @@ _change_all_users_password() {
 # 密码强度验证
 _validate_password_strength() {
     local password="$1"
-
-    if ((${#password} < 8)); then
-        msg_err "密码长度至少需要 8 个字符"
+    if [[ -z "$password" || "$password" == *$'\r'* || "$password" == *$'\n'* ]]; then
+        msg_err "密码不能为空或含换行符"
         return 1
     fi
-
-    # 检查是否包含大写字母
-    if ! [[ "$password" =~ [A-Z] ]]; then
-        msg_warn "建议密码包含大写字母"
-    fi
-
-    # 检查是否包含数字
-    if ! [[ "$password" =~ [0-9] ]]; then
-        msg_warn "建议密码包含数字"
-    fi
-
-    # 检查是否包含特殊字符
-    if ! [[ "$password" =~ [^a-zA-Z0-9] ]]; then
-        msg_warn "建议密码包含特殊字符"
-    fi
-
-    return 0
 }

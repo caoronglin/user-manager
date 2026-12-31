@@ -212,6 +212,38 @@ security_baseline_show_recent_auth_failures() {
     return 1
 }
 
+security_baseline_fail2ban_readonly() {
+    local mode="${1:-all}" summary jails jail report failed=0
+    _security_baseline_require_fail2ban_client || return 1
+    # Intentionally no sudo/run_privileged here. Root may use the same query,
+    # ordinary HPC users only see what the daemon/socket already grants.
+    if ! summary=$("$SECURITY_BASELINE_FAIL2BAN_CLIENT_BIN" status 2>&1); then
+        printf 'Fail2ban 状态不可用（服务、socket 或访问权限）: %s\n' "$summary" >&2
+        return 1
+    fi
+    if [[ "$mode" == all ]]; then
+        printf '%s\n' "$summary"
+        jails=$(awk -F'Jail list:' '/Jail list:/ {gsub(/[[:space:]]/, "", $2); gsub(/,/, "\n", $2); print $2}' <<<"$summary")
+    else
+        jails="$mode"
+    fi
+    while IFS= read -r jail; do
+        [[ -n "$jail" ]] || continue
+        if [[ ! "$jail" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            printf '无法识别 jail 名称\n' >&2
+            failed=1
+            continue
+        fi
+        if report=$("$SECURITY_BASELINE_FAIL2BAN_CLIENT_BIN" status "$jail" 2>&1); then
+            printf '\n=== jail: %s ===\n%s\n' "$jail" "$report"
+        else
+            printf '\n=== jail: %s ===\n状态不可读: %s\n' "$jail" "$report" >&2
+            failed=1
+        fi
+    done <<<"$jails"
+    return "$failed"
+}
+
 security_baseline_show_fail2ban_status() {
     local service_enabled="unknown"
     local service_active="unknown"

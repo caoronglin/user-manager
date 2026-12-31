@@ -142,6 +142,43 @@ rl_resource_ulimit_valid() {
     return 1
 }
 
+# Current process limits are inherited by child jobs, not by other login sessions.
+resource_session_ulimits() {
+    printf '当前进程的软/硬资源限制（仅当前会话继承，不代表其他用户或计算节点）\n'
+    ulimit -Sa
+    ulimit -Ha
+}
+
+resource_session_ulimit_plan() {
+    local resource="${1:-}" soft="${2:-}" hard="${3:-}" flag current
+    case "$resource" in
+        core) flag=c ;; data) flag=d ;; fsize) flag=f ;; memlock) flag=l ;;
+        nofile) flag=n ;; nproc) flag=u ;; rss) flag=m ;; stack) flag=s ;; cpu) flag=t ;;
+        *) printf '不支持的资源类型\n' >&2; return 2 ;;
+    esac
+    rl_resource_ulimit_valid "$resource" "$soft" && rl_resource_ulimit_valid "$resource" "$hard" || return 2
+    local soft_num=-1 hard_num=-1 current_num=-1
+    [[ "$soft" == unlimited ]] || soft_num=$((10#$soft))
+    [[ "$hard" == unlimited ]] || hard_num=$((10#$hard))
+    if ((hard_num >= 0 && (soft_num < 0 || soft_num > hard_num))); then
+        printf '软限制不能超过硬限制\n' >&2; return 2
+    fi
+    current=$(ulimit -H "-$flag") || return 1
+    [[ "$current" == unlimited ]] || current_num=$((10#$current))
+    if ((current_num >= 0 && (hard_num < 0 || hard_num > current_num))); then
+        printf '超过当前硬限制 %s；普通用户无法提高，请联系 HPC 管理员。\n' "$current" >&2
+        return 1
+    fi
+    printf '当前硬限制: %s\n' "$current"
+    printf '在作业脚本（或登录 Shell）内执行以下命令；建议只改变软限制：\n'
+    printf 'ulimit -S -%s %s\n' "$flag" "$soft"
+    if [[ "$hard" != "$current" ]]; then
+        printf '# 可选：仅在独立子 Shell / 作业中降低硬限制（之后无法自行提高）\n'
+        printf 'ulimit -H -%s %s\n' "$flag" "$hard"
+    fi
+    printf '此预览未修改任何配置。PAM 全局/组/用户规则需管理员；Slurm 作业还受调度器与 cgroup 限制。\n'
+}
+
 # 设置指定用户的 ulimit 值（需重新登录，PAM 会话才会生效）。
 set_user_ulimit() {
     local username="${1:-}" resource="${2:-}" soft_limit="${3:-}" hard_limit="${4:-${3:-}}"
@@ -154,6 +191,10 @@ set_user_ulimit() {
     if ! rl_resource_ulimit_valid "$resource" "$soft_limit" ||
         ! rl_resource_ulimit_valid "$resource" "$hard_limit"; then
         msg_err "资源类型或限额无效"
+        return 1
+    fi
+    if [[ "$soft_limit" == unlimited && "$hard_limit" != unlimited ]]; then
+        msg_err "软限制不能超过硬限制"
         return 1
     fi
     # 仅两个数值都有限额时比较，避免 Bash 将巨大用户输入当作算术表达式。
