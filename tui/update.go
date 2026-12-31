@@ -104,6 +104,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		m.toast = firstLine(msg.summary)
 		m.toastErr = msg.err != nil
+		if msg.err != nil {
+			m.toast = "操作失败：" + firstLine(msg.err.Error())
+		}
 		cmds := []tea.Cmd{m.loadDashboardCmd()}
 		if m.activeView == viewBackup {
 			cmds = append(cmds, m.loadBackupCmd())
@@ -127,10 +130,25 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.loadDashboardCmd()
 
 	case tea.MouseMsg:
+		if m.smallTerminal() || m.jumpOpen {
+			return m, nil
+		}
 		return m.handleMouse(msg)
 
 	case tea.KeyMsg:
+		if m.smallTerminal() {
+			if msg.String() == "ctrl+c" {
+				return m, tea.Quit
+			}
+			return m, nil
+		}
+		if m.jumpOpen {
+			return m.jumpKey(msg)
+		}
 		if m.showHelp {
+			if m.readerMove(msg.String(), m.helpBody()) {
+				return m, nil
+			}
 			switch msg.String() {
 			case "esc", "?", "q", "enter":
 				m.showHelp = false
@@ -235,6 +253,8 @@ func (m model) submitModal() (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case modalSSHPolicy:
+		return m.confirmSSH(vals)
 	case modalCreateUser:
 		if err := ValidateUsername(vals[0]); err != nil {
 			m.modalErr = err.Error()
@@ -448,9 +468,15 @@ func (m model) switchView(v viewID) (model, tea.Cmd) {
 func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	switch key {
+	case "ctrl+k":
+		m.jumpQuery = ""
+		m.jumpCursor = 0
+		m.jumpOpen = true
+		return m, nil
 	case "ctrl+c", "Q":
 		return m, tea.Quit
 	case "?":
+		m.readerOffset = 0
 		m.showHelp = true
 		return m, nil
 	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
@@ -495,11 +521,7 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				modalFieldSpec{label: "用户名", initial: def, placeholder: "Alice_01"},
 			), nil
 		case "s":
-			m.loading = true
-			return m, tea.Batch(m.spinner.Tick, func() tea.Msg {
-				out, err := m.backend.SSHConfigurePolicy()
-				return actionDoneMsg{summary: nonEmpty(out, "已配置 SSH 登录前警告与 3 次失败封禁 5 分钟策略"), err: err}
-			})
+			return m.sshPolicyPrompt()
 		}
 
 	case viewUsers:
@@ -641,11 +663,7 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "q", "esc":
 			return m.switchView(viewDashboard)
 		case "p":
-			m.loading = true
-			return m, tea.Batch(m.spinner.Tick, func() tea.Msg {
-				out, err := m.backend.SSHConfigurePolicy()
-				return actionDoneMsg{summary: nonEmpty(out, "已部署 SSH 登录前警告 Banner 与 3次失败封禁5分钟策略"), err: err}
-			})
+			return m.sshPolicyPrompt()
 		case "t":
 			return m.openModal(modalSSHRecordFailure, "记录/测试 SSH 失败次数", "同一IP连续失败3次将返回: 已失败3次，该IP将被封禁5分钟", "",
 				modalFieldSpec{label: "源 IP 地址", placeholder: "192.168.1.50"},

@@ -65,6 +65,7 @@ const (
 	modalBackupUser
 	modalSSHRecordFailure
 	modalSSHCheckIP
+	modalSSHPolicy
 	modalSSHUnbanIP
 	modalApplyGPU
 )
@@ -110,8 +111,11 @@ type classicExecDoneMsg struct {
 }
 
 type model struct {
-	backend  *Backend
-	hostname string
+	jumpOpen                 bool
+	jumpQuery                string
+	jumpCursor, readerOffset int
+	backend                  *Backend
+	hostname                 string
 
 	width  int
 	height int
@@ -406,6 +410,7 @@ func (m model) openModal(kind modalKind, title, hint, target string, prompts ...
 		maxFieldW := max(14, boxW-8-runewidth.StringWidth(ti.Prompt))
 		ti.Width = min(38, maxFieldW)
 		if spec.secret {
+			ti.CharLimit = 0 // Never silently truncate a pasted password.
 			ti.EchoMode = textinput.EchoPassword
 			ti.EchoCharacter = '*'
 		}

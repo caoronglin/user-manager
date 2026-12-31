@@ -57,8 +57,8 @@ func (m model) renderDashboardView(w, h int) string {
 		dangerStyle.Render(fmt.Sprintf("停用 %d", disabledCnt)),
 	))
 	right.WriteString(fmt.Sprintf("  备份格式: %s (.tar.zst / squashfs / cram / xz)\n", titleStyle.Render(m.backupFormats[m.backupFmtIdx])))
-	right.WriteString(fmt.Sprintf("  SSH 防爆破: %s\n", truncateWidth(nonEmpty(m.sshSnap.PolicyLine, "阈值=3次/300s, 封禁=300s (已失败3次，该IP将被封禁5分钟)"), max(24, w/2-18))))
-	right.WriteString("\n" + sectionTitleStyle.Render("常用快捷键") + "\n")
+	right.WriteString(fmt.Sprintf("  SSH 防爆破: %s\n", truncateWidth(nonEmpty(m.sshSnap.PolicyLine, "策略未确认（无结果或无权读取）"), max(24, w/2-18))))
+	right.WriteString("\n" + sectionTitleStyle.Render("常用快捷键 · Ctrl+K 搜页面") + "\n")
 	right.WriteString("  " + keyHintStyle.Render("n") + " 新建托管用户      " + keyHintStyle.Render("b") + " 执行高压缩备份\n")
 	right.WriteString("  " + keyHintStyle.Render("s") + " 部署SSH 3次封禁   " + keyHintStyle.Render("h") + " 配额健康体检\n")
 	right.WriteString("  " + keyHintStyle.Render("c") + " 打开经典交互菜单  " + keyHintStyle.Render("?") + " 快捷键帮助\n\n")
@@ -235,7 +235,7 @@ func (m model) renderBackupView(w, h int) string {
 func (m model) renderSSHView(w, h int) string {
 	var top strings.Builder
 	top.WriteString(sectionTitleStyle.Render("SSH 防爆破守卫") + "\n")
-	top.WriteString("  " + tealStyle.Render("策略:") + " " + nonEmpty(m.sshSnap.PolicyLine, "阈值=3次/300s, 封禁=300s") + "\n\n")
+	top.WriteString("  " + tealStyle.Render("策略:") + " " + nonEmpty(m.sshSnap.PolicyLine, "策略未确认（无结果或无权读取）") + "\n\n")
 	top.WriteString("  " +
 		keyHintStyle.Render("p") + " 部署策略   " +
 		keyHintStyle.Render("t") + " 模拟失败   " +
@@ -366,7 +366,7 @@ func (m model) renderViewportView(title string, vpContent string, w, h int, hint
 	return panelStyle.Copy().Width(w).Height(innerH).Render(fitPanelLines(b.String(), w-4, innerH))
 }
 
-func (m model) renderHelpOverlay() string {
+func (m model) helpBody() string {
 	var b strings.Builder
 	b.WriteString(titleStyle.Render("快捷键与操作指南 (按 ? 或 Esc 关闭)") + "\n\n")
 	b.WriteString(sectionTitleStyle.Render("全局导航") + "\n")
@@ -387,12 +387,11 @@ func (m model) renderHelpOverlay() string {
 	b.WriteString("  " + keyHintStyle.Render("9 报告/作业") + "  s 综合 / d 配额 / u 资源 / j 作业统计 / a 审计 / e 导出 Markdown\n")
 	b.WriteString("  " + keyHintStyle.Render("鼠标交互") + "    支持点击左侧导航、顶部标签、用户行、格式/子标签及滚轮滚动\n")
 
-	boxW := min(82, max(50, m.width-8))
-	innerW := max(30, boxW-6)
-	innerH := max(10, m.height-6)
-	box := modalStyle.Copy().Width(boxW).Render(fitPanelLines(b.String(), innerW, innerH))
-	return lipgloss.Place(max(40, m.width), max(20, m.height), lipgloss.Center, lipgloss.Center, box,
-		lipgloss.WithWhitespaceChars(" "))
+	return "Ctrl+K  按名称搜索页面（只导航）\n\n" + b.String()
+}
+
+func (m model) renderHelpOverlay() string {
+	return m.readerView("快捷键与操作指南", m.helpBody())
 }
 
 func nonEmpty(s, fallback string) string {
@@ -433,6 +432,12 @@ func (m model) contentHeight() int {
 }
 
 func (m model) View() string {
+	if m.smallTerminal() {
+		return m.smallView()
+	}
+	if m.jumpOpen {
+		return m.jumpView()
+	}
 	maxW := max(40, m.width)
 	innerHeaderW := maxW - 2 // headerStyle has Padding(0, 1)
 	headerLeft := badgeStyle.Render("USER-MANAGER") + "  " +
@@ -502,7 +507,7 @@ func (m model) View() string {
 	var mainArea string
 	if m.width >= 98 {
 		var side strings.Builder
-		side.WriteString(sectionTitleStyle.Render("导航视图") + "\n\n")
+		side.WriteString(sectionTitleStyle.Render("页面 · Ctrl+K 搜索") + "\n\n")
 		for i, lbl := range navLabels {
 			if viewID(i) == m.activeView {
 				side.WriteString(navActiveStyle.Copy().Width(19).Render(lbl) + "\n")
@@ -559,10 +564,10 @@ func (m model) View() string {
 	if m.modal != modalNone {
 		return m.renderModalOverlay()
 	}
-	return screen
+	return boundScreen(screen, m.width, m.height)
 }
 
-func (m model) renderModalOverlay() string {
+func (m model) formBox() string {
 	boxW := min(68, max(44, m.width-10))
 	innerW := max(30, boxW-6)
 	var b strings.Builder
@@ -591,8 +596,11 @@ func (m model) renderModalOverlay() string {
 	if hasSecret {
 		b.WriteString(mutedStyle.Render("Ctrl+G 随机生成 · Ctrl+E 显示/隐藏") + "\n")
 	}
-	b.WriteString("\n" + mutedStyle.Render(truncateWidth("[Enter] 确认   [Tab] 切换   [Esc] 取消", innerW)))
-	box := modalStyle.Copy().Width(boxW).Render(b.String())
-	return lipgloss.Place(max(40, m.width), max(20, m.height), lipgloss.Center, lipgloss.Center, box,
-		lipgloss.WithWhitespaceChars(" "))
+	ok, cancel := m.formActionLabels()
+	b.WriteString("\n" + ok + "  " + cancel + "  Tab 切项")
+	return modalStyle.Copy().Width(boxW).Render(b.String())
+}
+
+func (m model) renderModalOverlay() string {
+	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, m.formBox())
 }

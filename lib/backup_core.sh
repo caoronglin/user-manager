@@ -428,6 +428,15 @@ manual_backup_user() {
 # ============================================================
 #  4. restore_user_backup  —— 恢复用户数据
 # ============================================================
+# NUL-separated rows: newest first; metadata, partials and symlinks are not restore points.
+_backup_restore_rows() {
+    local dir="$1"
+    find "$dir" -mindepth 1 -maxdepth 1 \
+        \( \( -type d \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' -o -name 'pre_restore_*' -o -name '2[0-9][0-9][0-9]*' \) \) \
+        -o \( -type f \( -name '*.tar.zst' -o -name '*.tar.xz' -o -name '*.sqfs' -o -name '*.cramfs' \) \) \) \
+        ! -name '.*' ! -name '*.tmp*' -printf '%T@ %p\0' | LC_ALL=C sort -z -nr
+}
+
 restore_user_backup() {
     local username="$1"
     local backup_name="$2"
@@ -437,7 +446,15 @@ restore_user_backup() {
         return 1
     fi
 
+    if [[ ! "$username" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ || "$username" == *".."* ]]; then
+        msg_err "无效的恢复账号"
+        return 1
+    fi
     local user_backup_dir="$BACKUP_ROOT/$username"
+    if [[ -L "$user_backup_dir" ]]; then
+        msg_err "恢复源必须是账号自身的备份目录"
+        return 1
+    fi
 
     # 路径穿越防护：规范化后必须位于 BACKUP_ROOT 下
     local canonical
@@ -458,13 +475,20 @@ restore_user_backup() {
     # 如果未指定备份点，使用最新的（支持压缩归档与传统目录）
     local backup_target=""
     if [[ -z "$backup_name" ]]; then
-        backup_target=$(_backup_list_points "$user_backup_dir" | tr '\0' '\n' | sort -r | head -n1)
+        local latest_row
+        if IFS= read -r -d '' latest_row < <(_backup_restore_rows "$user_backup_dir"); then
+            backup_target="${latest_row#* }"
+        fi
         if [[ -z "$backup_target" ]]; then
             msg_err "没有找到可用的备份点"
             return 1
         fi
         backup_name=$(basename "$backup_target")
     else
+        if [[ "$backup_name" == */* || "$backup_name" == .* ]]; then
+            msg_err "恢复点必须是本账号目录中的快照名称"
+            return 1
+        fi
         backup_target="$user_backup_dir/$backup_name"
         if [[ ! -e "$backup_target" ]]; then
             local candidate_ext
@@ -477,10 +501,14 @@ restore_user_backup() {
             done
         fi
 
-        # 路径穿越防护：备份点规范化后必须位于 BACKUP_ROOT 下
+        if [[ -L "$backup_target" ]]; then
+            msg_err "恢复点不能是符号链接"
+            return 1
+        fi
+        # An explicit restore point must belong to this account, not just BACKUP_ROOT.
         canonical=$(realpath -m -- "$backup_target")
         case "$canonical" in
-        "$BACKUP_ROOT"/*) ;;
+        "$user_backup_dir"/*) ;;
         *)
             msg_err "安全拒绝: 备份点路径不在 BACKUP_ROOT 下: $backup_name"
             return 1
@@ -844,22 +872,25 @@ GENEOF
 # ============================================================
 # Preview retention using actual mtimes, not lexicographic names. The selected
 # entries are only known direct backup children; data/log/partial/symlink ignored.
+_backup_retention_rows() {
+    find "$1" -mindepth 1 -maxdepth 1 \( -type d -o -type f \) \
+        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) ! -name '*.sha256' ! -name '*.tmp*' ! -name '*.log' \
+        -printf '%T@ %p\0' | sort -z -nr
+}
+
 backup_retention_preview() {
-    local dir="$1" days="$2" keep="$3" base directory_name row stamp path size count=0 total=0
+    local dir="$1" days="$2" keep="$3" base row stamp path size count=0 total=0
     days=$(_backup_core_bounded_uint "$days" 36500) || return 2
     keep=$(_backup_core_bounded_uint "$keep" 1000) || return 2
-    [[ -n "$dir" && -d "$dir" && ! -L "$dir" ]] || {
+    [[ -n "$dir" && -d "$dir" && -r "$dir" && -x "$dir" && ! -L "$dir" ]] || {
         printf '无法读取指定的备份目录\n' >&2
         return 1
     }
     base=$(realpath -e -- "$dir") || return 1
-    directory_name=$(basename "$base")
     [[ "$base" != / && "$base" != /home && "$base" != /mnt ]] || return 2
-    printf '备份位置: %s\n保留最近 %s 份且保留 %s 天以内的数据；预览不删除。\n' "$base" "$keep" "$days"
+    printf '备份位置: %s\n仅预览自动清理范围（full_/inc_/auto_）；不含恢复前副本或其他归档。保留最近 %s 份且保留 %s 天以内的数据；预览不删除。\n' "$base" "$keep" "$days"
     local -a rows=()
-    mapfile -d '' -t rows < <(find "$base" -mindepth 1 -maxdepth 1 \( -type f -o -type d \) \
-        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' -o -name 'pre_restore_*' -o -name "${directory_name}_*.tar.zst" -o -name "${directory_name}_*.tar.gz" -o -name "${directory_name}_*.tar.xz" -o -name "${directory_name}_*.sqfs" -o -name "${directory_name}_*.sqsh" -o -name "${directory_name}_*.cramfs" \) \
-        ! -name '*.sha256' ! -name '*.tmp*' ! -name '*.log' -printf '%T@ %p\0' | sort -z -nr)
+    mapfile -d '' -t rows < <(_backup_retention_rows "$base")
     for row in "${rows[@]}"; do
         stamp="${row%% *}"
         path="${row#* }"
@@ -912,9 +943,7 @@ _safe_cleanup_backups() {
 
     local -a rows=() cleanup_rows=()
     local row backup_index=0 candidate
-    mapfile -d '' -t rows < <(find "$canonical" -mindepth 1 -maxdepth 1 \( -type d -o -type f \) \
-        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) ! -name '*.sha256' ! -name '*.tmp*' ! -name '*.log' \
-        -printf '%T@ %p\0' | sort -z -nr)
+    mapfile -d '' -t rows < <(_backup_retention_rows "$canonical")
     for row in "${rows[@]}"; do
         candidate="${row#* }"
         backup_index=$((backup_index + 1))
