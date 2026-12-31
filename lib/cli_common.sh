@@ -27,7 +27,7 @@ rl_cli_strip_ansi() {
 
 rl_cli_valid_username() {
     local username="${1:-}"
-    [[ -n "$username" && "$username" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
+    [[ -n "$username" && "$username" =~ ^[A-Za-z_][A-Za-z0-9_-]{0,30}$ ]]
 }
 
 rl_cli_validate_markdown_export_path() {

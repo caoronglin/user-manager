@@ -538,7 +538,7 @@ get_user_dual_usage() {
     local home_dir="${2:-}"
     local mp="${3:-}"
 
-    if [[ -z "$username" || ! "$username" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+    if [[ -z "$username" || ! "$username" =~ ^[A-Za-z_][A-Za-z0-9_-]{0,30}$ ]]; then
         msg_err "get_user_dual_usage: 非法用户名: $username"
         return 1
     fi

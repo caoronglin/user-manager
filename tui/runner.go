@@ -565,11 +565,11 @@ func (b *Backend) LoadStorageVisual() string {
 
 func (b *Backend) LoadSMBStatus() string {
 	var (
-		storageBlock       string
-		s1, e1, s2, e2     string
-		s3, e3             string
-		err3               error
-		wg                 sync.WaitGroup
+		storageBlock   string
+		s1, e1, s2, e2 string
+		s3, e3         string
+		err3           error
+		wg             sync.WaitGroup
 	)
 	wg.Add(4)
 	go func() {

@@ -41,7 +41,7 @@ _smb_require_priv_pdbedit() {
 }
 
 _smb_valid_username() {
-    [[ "$1" =~ ^[a-z_][a-z0-9_.-]*$ ]]
+    [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]]
 }
 
 _smb_password_stdin() {
