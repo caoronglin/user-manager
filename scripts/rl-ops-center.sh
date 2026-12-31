@@ -35,7 +35,7 @@ GPU 管理与预设调度:
   backup-policy                   查看备份保留与压缩策略、定时备份计划
   backup-cleanup [用户] [保留份数] 预览过期备份（默认不删除）\n  backup-preview <绝对路径> [保留天数] [保留份数] 离线查看指定备份目录
   network-summary                 查看网络接口、Netplan 配置与防火墙状态摘要
-  high-risk-audit [条数]          查看高危敏感操作审计记录 (默认最近 50 条)
+  high-risk-audit [条数] [类别|all] [结果|all]          查看高危敏感操作审计记录 (默认最近 50 条)
   hosts-summary                   查看多主机清单与状态摘要
   -h, --help                      显示此帮助
 EOF
@@ -283,17 +283,11 @@ timers-list)
     ;;
 timers-install)
     profile="${1:-}"
-    systemd_timer_install_profile "$profile"
-    if declare -F audit_record_high_risk >/dev/null 2>&1; then
-        audit_record_high_risk "timer.install" "$profile" "systemd timer profile installed" || true
-    fi
+    systemd_timer_install_profile "$profile" || exit $?
     ;;
 timers-remove)
     unit="${1:-}"
-    systemd_timer_remove "$unit"
-    if declare -F audit_record_high_risk >/dev/null 2>&1; then
-        audit_record_high_risk "timer.remove" "$unit" "systemd timer removed" || true
-    fi
+    systemd_timer_remove "$unit" || exit $?
     ;;
 backup-policy)
     echo "=== 备份策略与压缩配置 ==="
@@ -361,11 +355,21 @@ network-summary)
 high-risk-audit)
     limit="${1:-50}"
     if declare -F audit_query_high_risk >/dev/null 2>&1; then
-        audit_query_high_risk "$limit"
+        audit_query_high_risk "$limit" "${2:-all}" "${3:-all}" || exit $?
     else
         echo "(高危审计模块未加载)"
     fi
     ;;
+audit-cancel)
+    case "${1:-}" in
+    user.delete | user.disable | password.change | quota.set | resource.limit) kind=account ;;
+    ssh.policy) kind=host ;;
+    ssh.unban) kind=ip ;;
+    *) exit 2 ;;
+    esac
+    audit_risk_rejected "$1" "$kind" "${2:-}" CANCELLED cancelled || exit $?
+    ;;
+
 hosts-summary)
     if [[ -x "$rl_project_root/scripts/rl-hosts.sh" ]]; then
         bash "$rl_project_root/scripts/rl-hosts.sh" list 2>/dev/null || echo "(暂无多主机清单配置)"

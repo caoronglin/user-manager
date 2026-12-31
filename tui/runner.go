@@ -617,9 +617,29 @@ func (b *Backend) LoadLogs(tab int) string {
 		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "jails")
 		return combineOut(s, e)
 	default:
-		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "high-risk-audit", "60")
-		return combineOut(s, e)
+		return b.LoadHighRisk("all")
 	}
+}
+
+func (b *Backend) AuditCancellation(action, target string) error {
+	_, _, err := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "audit-cancel", action, target)
+	return err
+}
+
+var riskResultFilters = []string{"all", "FAILED", "DENIED", "CANCELLED", "PARTIAL", "SUCCESS", "STARTED"}
+
+func riskFilterName(i int) string {
+	if i < 0 || i >= len(riskResultFilters) {
+		return "all"
+	}
+	return riskResultFilters[i]
+}
+func (b *Backend) LoadHighRisk(result string) string {
+	out, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "high-risk-audit", "60", "all", result)
+	if err != nil {
+		return "高危审计不可读：当前账户权限、日志路径或 Python 3 不可用。\n" + combineOut(out, stderr)
+	}
+	return "筛选： " + result + " · V 切换结果 · x 显示全部\n" + combineOut(out, stderr)
 }
 
 func (b *Backend) LoadActions() string {

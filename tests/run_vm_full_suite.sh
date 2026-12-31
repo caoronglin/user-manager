@@ -62,7 +62,7 @@ check_case "SECURITY" "GPU 调度拦截参数注入与符号链接写入攻击" 
 
 sec_high_risk_audit_hardening() {
     local adir="$TMP_WORK/audit_sec"
-    mkdir -p "$adir"
+    mkdir -m 700 -p "$adir"
     (
         export HIGH_RISK_AUDIT_DIR="$adir"
         export HIGH_RISK_NOTIFY_DISABLED=1
@@ -74,7 +74,7 @@ sec_high_risk_audit_hardening() {
         [[ -f "$f" ]] &&
             [[ "$(stat -c %a "$f")" == "600" ]] &&
             [[ "$(wc -l <"$f")" == "1" ]] &&
-            grep -q "SEVERITY=HIGH_RISK" "$f"
+            grep -q '"severity":"HIGH_RISK"' "$f" && ! grep -q "FAKE_LOG" "$f"
     )
 }
 check_case "SECURITY" "高危审计日志防 CRLF 伪造且强制 600 权限" sec_high_risk_audit_hardening

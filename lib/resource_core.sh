@@ -188,6 +188,14 @@ resource_session_ulimit_plan() {
 
 # 设置指定用户的 ulimit 值（需重新登录，PAM 会话才会生效）。
 set_user_ulimit() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk resource.ulimit account "${1:-}" unknown _risk_impl_set_user_ulimit "$@"
+    else
+        _risk_impl_set_user_ulimit "$@"
+    fi
+}
+
+_risk_impl_set_user_ulimit() {
     local username="${1:-}" resource="${2:-}" soft_limit="${3:-}" hard_limit="${4:-${3:-}}"
     local limits_file existing_config rendered_config
 
@@ -507,6 +515,14 @@ _rl_resource_validate_all_specs() {
 }
 
 rl_resource_apply_runtime_limits() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk resource.limit.runtime account "${1:-}" unknown _risk_impl_rl_resource_apply_runtime_limits "$@"
+    else
+        _risk_impl_rl_resource_apply_runtime_limits "$@"
+    fi
+}
+
+_risk_impl_rl_resource_apply_runtime_limits() {
     local rl_uid="$1" rl_cpu_quota="${2:-}" rl_memory_limit="${3:-}"
     local rl_unit
     rl_unit="$(rl_resource_user_slice_unit "$rl_uid")" || return 1
@@ -549,6 +565,14 @@ rl_resource_apply_runtime_limits() {
 }
 
 rl_resource_reset_runtime_limits() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk resource.limit.reset account "${1:-}" unknown _risk_impl_rl_resource_reset_runtime_limits "$@"
+    else
+        _risk_impl_rl_resource_reset_runtime_limits "$@"
+    fi
+}
+
+_risk_impl_rl_resource_reset_runtime_limits() {
     local rl_uid="$1"
     local rl_unit
     rl_unit="$(rl_resource_user_slice_unit "$rl_uid")" || return 1
@@ -596,6 +620,14 @@ get_current_resource_limits() {
 # ============================================================
 
 configure_resource_limits() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk resource.limit account "${1:-}" unknown _risk_impl_configure_resource_limits "$@"
+    else
+        _risk_impl_configure_resource_limits "$@"
+    fi
+}
+
+_risk_impl_configure_resource_limits() {
     local username="$1" cpu_quota="$2" memory_limit="$3"
     local uid unit_dir config_file
 
@@ -661,6 +693,14 @@ configure_resource_limits() {
 # ============================================================
 
 remove_resource_limits() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk resource.limit.remove account "${1:-}" unknown _risk_impl_remove_resource_limits "$@"
+    else
+        _risk_impl_remove_resource_limits "$@"
+    fi
+}
+
+_risk_impl_remove_resource_limits() {
     local uid="$1"
     local unit_dir
     local config_file

@@ -25,6 +25,14 @@ check_ufw_status() {
 
 # 初始化 UFW（首次使用）
 init_ufw() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk firewall.initialize host "ufw" unknown _risk_impl_init_ufw "$@"
+    else
+        _risk_impl_init_ufw "$@"
+    fi
+}
+
+_risk_impl_init_ufw() {
     draw_header "初始化 UFW 防火墙"
 
     msg_step "设置默认策略: ${C_RESET}拒绝所有入站${C_RESET}"
@@ -49,6 +57,14 @@ init_ufw() {
 # 为用户添加端口访问规则
 # 参数: $1=用户名  $2=端口号  $3=协议(tcp/udp,默认tcp)  $4=来源IP(可选)
 add_port_rule() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk firewall.add none "-" unknown _risk_impl_add_port_rule "$@"
+    else
+        _risk_impl_add_port_rule "$@"
+    fi
+}
+
+_risk_impl_add_port_rule() {
     local username="$1"
     local port="$2"
     local protocol="${3:-tcp}"
@@ -112,6 +128,14 @@ add_port_rule() {
 # 参数: $1=用户名  $2=端口号  $3=协议(tcp/udp,默认tcp)
 # 删除用户的端口访问规则
 delete_port_rule() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk firewall.remove none "-" unknown _risk_impl_delete_port_rule "$@"
+    else
+        _risk_impl_delete_port_rule "$@"
+    fi
+}
+
+_risk_impl_delete_port_rule() {
     local username="$1"
     local port="$2"
     local protocol="${3:-tcp}"
@@ -182,6 +206,14 @@ delete_port_rule() {
 # 删除用户的所有端口规则
 # 参数: $1=用户名
 delete_user_all_rules() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk firewall.remove.user account "${1:-}" unknown _risk_impl_delete_user_all_rules "$@"
+    else
+        _risk_impl_delete_user_all_rules "$@"
+    fi
+}
+
+_risk_impl_delete_user_all_rules() {
     local username="$1"
 
     if [[ -z "$username" ]]; then

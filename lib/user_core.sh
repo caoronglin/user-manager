@@ -605,6 +605,14 @@ get_admin_group() {
 }
 
 grant_user_admin_permission() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk permission.grant account "${1:-}" unknown _risk_impl_grant_user_admin_permission "$@"
+    else
+        _risk_impl_grant_user_admin_permission "$@"
+    fi
+}
+
+_risk_impl_grant_user_admin_permission() {
     local username="${1:-}" admin_group
     require_user "$username" || return 1
     [[ "$username" != "root" ]] || {
@@ -619,6 +627,14 @@ grant_user_admin_permission() {
 }
 
 revoke_user_admin_permission() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk permission.revoke account "${1:-}" unknown _risk_impl_revoke_user_admin_permission "$@"
+    else
+        _risk_impl_revoke_user_admin_permission "$@"
+    fi
+}
+
+_risk_impl_revoke_user_admin_permission() {
     local username="${1:-}" group_name revoked=0
     require_user "$username" || return 1
     [[ "$username" != "root" ]] || {
@@ -706,6 +722,14 @@ show_user_permissions() {
 
 # 删除用户
 delete_user() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk user.delete account "${1:-}" "${UM_RISK_CONFIRMATION:-unknown}" _risk_impl_delete_user "$@"
+    else
+        _risk_impl_delete_user "$@"
+    fi
+}
+
+_risk_impl_delete_user() {
     local username="$1"
 
     # 参数验证
@@ -907,6 +931,14 @@ _um_send_account_state_notice() {
 }
 
 disable_user_account() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk user.disable account "${1:-}" unknown _risk_impl_disable_user_account "$@"
+    else
+        _risk_impl_disable_user_account "$@"
+    fi
+}
+
+_risk_impl_disable_user_account() {
     local username="$1"
     local reason="${2:-无}"
     local expiry_date="${3:-permanent}"
@@ -973,6 +1005,14 @@ disable_user_account() {
 }
 
 enable_user_account() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk user.enable account "${1:-}" unknown _risk_impl_enable_user_account "$@"
+    else
+        _risk_impl_enable_user_account "$@"
+    fi
+}
+
+_risk_impl_enable_user_account() {
     local username="$1"
     [[ -n "$username" ]] || {
         msg_err "用户名不能为空"
@@ -1215,6 +1255,14 @@ collect_all_job_stats() {
 #   0 on success, 1 on failure
 # ============================================================
 configure_password_rotation() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk timer.password.install unit "password_rotate" unknown _risk_impl_configure_password_rotation "$@"
+    else
+        _risk_impl_configure_password_rotation "$@"
+    fi
+}
+
+_risk_impl_configure_password_rotation() {
     local interval_days="${1:-$PASSWORD_ROTATE_INTERVAL_DAYS}"
 
     # 参数验证
@@ -1367,6 +1415,14 @@ GENEOF
 
 # 移除定时密码轮换
 remove_password_rotation() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk timer.password.remove unit "password_rotate" unknown _risk_impl_remove_password_rotation "$@"
+    else
+        _risk_impl_remove_password_rotation "$@"
+    fi
+}
+
+_risk_impl_remove_password_rotation() {
     local script_path="/usr/local/bin/password_rotate.sh"
 
     draw_header "移除定时密码轮换"

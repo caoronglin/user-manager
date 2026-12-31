@@ -122,3 +122,11 @@ bash scripts/check_sensitive_files.sh .
 自动清理预览只统计与实际自动清理相同的快照类型。未指定恢复点时按修改时间从可恢复类型中选择，恢复前副本不属于自动清理范围。实际恢复与清理仍需操作员核对和授权。
 
 Miniforge 安装只接受尚不存在的目录，不覆盖已有环境。请另选新路径安装并验证；失败时保留现场，不自动删除部分文件。
+
+
+### 高危操作审计（SSH/HPC）
+按 TUI **7 审计 / x 高危**，按 **v** 切换结果（失败、拒绝、取消、部分成功等）；CLI：`bash run.sh ops high-risk-audit 80 backup FAILED`（类别/结果可为 `all`）。
+日志仅覆盖 User Manager 发起的操作及新版受管清理脚本，并非系统全局审计；普通用户只能查看自己的账户记录。
+日志以 JSON Lines 记录实际登录/有效 UID、UTC 时间、主机、类别、类型化目标、确认状态、结果及关联事件 ID，不记录口令、命令原文、自由文本理由或令牌。sudo 上下文仅作提示，非独立可信身份凭据。
+普通用户默认路径 ~/.local/state/user-manager/audit/high_risk_audit.log；root 默认 /var/log/user-manager/high-risk/high_risk_audit.log。目录须 0700，文件 0600；配置 HIGH_RISK_AUDIT_DIR 可选专用安全绝对路径。无 Python 3、日志目录不安全、锁或写入失败时，受审计的危险操作不执行；如结果写入失败，需人工核实，不应盲目重试。
+自动轮转 5 MiB，最多五个历史文件，写入时清理超过 90 天的历史。普通用户可删除自己的文件，不能替代 root 管理的防篡改独立审计。既有定时脚本须由管理员重新配置并部署到可信 root 所有、无组/其他人写权限的路径后才会采用新版审计清理；不自动改动现有 cron。

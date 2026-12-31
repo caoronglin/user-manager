@@ -3,6 +3,8 @@
 # 提供最小权限原则的实现，所有特权操作必须通过此模块
 # 包含命令白名单、权限检查、审计日志
 
+source "$(dirname "${BASH_SOURCE[0]}")/high_risk_audit.sh"
+
 if [[ -z "${ACL_LEVEL_ROOT:-}" || -z "${ACL_LEVEL_ADMIN:-}" || -z "${ACL_LEVEL_USER:-}" || -z "${ACL_LEVEL_GUEST:-}" ]]; then
     if declare -F msg_err &>/dev/null; then
         msg_err "privilege.sh requires access_control.sh to be sourced first"
@@ -234,6 +236,71 @@ else
     # 用法：priv_exec <command> [args...]
     # 返回：命令的退出状态
     priv_exec() {
+        local raw="${1:-}" base action="" kind=none target="-" last=""
+        [[ $# -gt 0 ]] || return 1
+        base="${raw##*/}"
+        [[ $# -gt 1 ]] && last="${!#}"
+        case "$base" in
+        useradd | adduser)
+            action=user.create.exec
+            kind=account
+            target="$last"
+            ;;
+        userdel | deluser)
+            action=user.delete.exec
+            kind=account
+            target="$last"
+            ;;
+        usermod | groupadd | groupmod | groupdel)
+            action=permission.change.exec
+            kind=account
+            target="$last"
+            ;;
+        rl-chpasswd | rl-chpasswd.sh | passwd | chage | smbpasswd)
+            action=password.change.exec
+            kind=account
+            target="$last"
+            ;;
+        chpasswd) action=password.change.exec ;;
+        chmod | chown | chgrp)
+            action=permission.file.exec
+            kind=path
+            target="$last"
+            ;;
+        rm | rmdir)
+            action=path.remove.exec
+            kind=path
+            target="$last"
+            ;;
+        setquota)
+            action=quota.set.exec
+            if [[ "${2:-}" == "-u" || "${2:-}" == "-g" ]]; then
+                kind=account
+                target="${3:-}"
+            fi
+            ;;
+        crontab) [[ "${2:-}" == -l ]] || action=timer.change.exec ;;
+        ufw | iptables | ipset)
+            local opt
+            for opt in "${@:2}"; do
+                case "$opt" in -A | -I | -D | -R | -F | -X | -P | -N | add | insert | delete | enable | disable | reset | reload | allow | deny | reject | limit | flush | create | destroy | swap | restore) action=firewall.change.exec ;; esac
+            done
+            ;;
+        systemctl | service)
+            local sub
+            for sub in "${@:2}"; do
+                case "$sub" in start | stop | restart | reload | enable | disable | mask | unmask | daemon-reload | set-property | kill | reset-failed | revert | try-restart | reload-or-restart) action=resource.service.exec ;; esac
+            done
+            ;;
+        esac
+        if [[ -n "$action" ]]; then
+            audit_run_risk "$action" "$kind" "$target" unknown _priv_exec_inner "$@"
+        else
+            _priv_exec_inner "$@"
+        fi
+    }
+
+    _priv_exec_inner() {
         local cmd="$1"
         shift
 
@@ -246,7 +313,8 @@ else
         # 检查白名单
         if ! priv_check_whitelist "$cmd"; then
             msg_err "Command '$cmd' is not in the privilege whitelist"
-            acl_audit_log "PRIV_DENIED" "$cmd" "DENIED" "Command not in whitelist"
+            acl_audit_log "PRIV_DENIED" "command" "DENIED" "Command not in whitelist"
+            [[ -v risk_result ]] && risk_result=DENIED
             return 1
         fi
 
@@ -258,7 +326,8 @@ else
 
         if [[ "$current_level" -gt "$required_level" ]]; then
             msg_err "Insufficient privileges for '$cmd'. Required level: $required_level, Current: $current_level"
-            acl_audit_log "PRIV_DENIED" "$cmd" "DENIED" "Insufficient privileges: required=$required_level, current=$current_level"
+            acl_audit_log "PRIV_DENIED" "command" "DENIED" "Insufficient privileges: required=$required_level, current=$current_level"
+            [[ -v risk_result ]] && risk_result=DENIED
             return 1
         fi
 
@@ -269,7 +338,8 @@ else
             base_cmd="${PRIV_CMD_ALIASES[$base_cmd]}"
         fi
         if ! _priv_validate_args "$base_cmd" "$@"; then
-            acl_audit_log "PRIV_DENIED" "$cmd $*" "DENIED" "Dangerous arguments or protected target path"
+            acl_audit_log "PRIV_DENIED" "$base_cmd" "DENIED" "Dangerous arguments or protected target path"
+            [[ -v risk_result ]] && risk_result=DENIED
             return 1
         fi
 
@@ -294,6 +364,7 @@ else
             fi
         else
             msg_err "Cannot elevate privileges: sudo not available and not root"
+            [[ -v risk_result ]] && risk_result=DENIED
             return 1
         fi
 
@@ -306,7 +377,7 @@ else
         [[ $exit_code -ne 0 ]] && result="FAILED"
         local details="exit_code=$exit_code|before=$snapshot_before|after=$snapshot_after"
 
-        acl_audit_log "PRIV_EXEC" "$cmd $*" "$result" "$details"
+        acl_audit_log "PRIV_EXEC" "$base_cmd" "$result" "$details"
 
         return $exit_code
     }

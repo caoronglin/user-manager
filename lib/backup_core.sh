@@ -447,6 +447,14 @@ _backup_restore_rows() {
 }
 
 restore_user_backup() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk backup.restore account "${1:-}" unknown _risk_impl_restore_user_backup "$@"
+    else
+        _risk_impl_restore_user_backup "$@"
+    fi
+}
+
+_risk_impl_restore_user_backup() {
     local username="$1"
     local backup_name="$2"
 
@@ -553,8 +561,13 @@ restore_user_backup() {
 
     if ! confirm_action "确认要恢复吗？"; then
         msg_info "已取消恢复操作"
+        if [[ -v risk_result ]]; then
+            risk_result=CANCELLED
+            risk_confirmation=cancelled
+        fi
         return 0
     fi
+    if [[ -v risk_confirmation ]]; then risk_confirmation=explicit; fi
 
     # 目标备份不完整时拒绝恢复；需由调用入口加载 backup_verify.sh。
     if ! declare -F verify_before_restore >/dev/null 2>&1; then
@@ -623,6 +636,14 @@ restore_user_backup() {
 #  5. configure_backup_schedule  —— 配置定时备份
 # ============================================================
 configure_backup_schedule() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk timer.backup.install account "${1:-}" unknown _risk_impl_configure_backup_schedule "$@"
+    else
+        _risk_impl_configure_backup_schedule "$@"
+    fi
+}
+
+_risk_impl_configure_backup_schedule() {
     local username="$1"
     local backup_hour="$2"
 
@@ -826,7 +847,24 @@ if [ -s "\$CS_FILE" ]; then
         [ "\$IDX" -gt "\$MIN_KEEP" ] || continue
         [ "\$bitem" != "\$BACKUP_TARGET" ] || continue
         [ -n "\$(find "\$bitem" -maxdepth 0 -mtime "+\$RETENTION_DAYS" -printf x)" ] || continue
-        if rm -rf -- "\$bitem"; then
+        trusted=1
+        for audit_code in "\$MANAGER_DIR/lib/high_risk_audit.sh" "\$MANAGER_DIR/lib/high_risk_audit.py"; do
+            [ -f "\$audit_code" ] || { trusted=0; break; }
+            while [ "\$audit_code" != / ]; do
+                if [ -L "\$audit_code" ] || [ "\$(stat -c %u -- "\$audit_code" 2>/dev/null)" != 0 ] ||
+                    [ -n "\$(find "\$audit_code" -maxdepth 0 -perm /022 -printf x 2>/dev/null)" ]; then
+                    trusted=0
+                    break
+                fi
+                audit_code=\$(dirname -- "\$audit_code")
+            done
+        done
+        if [ "\$trusted" != 1 ]; then
+            log_msg "无法信任审计程序路径；保留历史备份，不执行自动清理"
+            break
+        fi
+        source "\$MANAGER_DIR/lib/high_risk_audit.sh"
+        if declare -F audit_run_risk >/dev/null && audit_run_risk backup.purge.item path "\$bitem" automation rm -rf -- "\$bitem"; then
             rm -f -- "\$BACKUP_ROOT/.checksums/\$USER/\$(basename "\$bitem").sha256"
             log_msg "已按保留策略清理旧备份: \$bitem"
         else
@@ -921,6 +959,14 @@ backup_retention_preview() {
 # 13. _safe_cleanup_backups - 安全清理旧备份
 # ============================================================
 _safe_cleanup_backups() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk backup.purge path "${1:-}" unknown _risk_impl__safe_cleanup_backups "$@"
+    else
+        _risk_impl__safe_cleanup_backups "$@"
+    fi
+}
+
+_risk_impl__safe_cleanup_backups() {
     local user_backup_dir="$1"
     local retention_days="${2-${BACKUP_RETENTION_DAYS:-7}}"
     local min_keep="${3-${BACKUP_MIN_KEEP:-3}}"
@@ -965,21 +1011,34 @@ _safe_cleanup_backups() {
         cleanup_rows+=("$candidate")
     done
 
-    local cleaned=0 freed=0 owner_uname
+    local cleaned=0 freed=0 owner_uname failed=0
     owner_uname=$(basename "$user_backup_dir")
     local backup_item
     for backup_item in "${cleanup_rows[@]}"; do
         local bsize
         bsize=$(du -sb "$backup_item" 2>/dev/null | cut -f1)
-        if rm -rf -- "$backup_item" 2>/dev/null; then
+        local removed=0
+        if declare -F audit_run_risk >/dev/null; then
+            audit_run_risk backup.purge.item path "$backup_item" automation rm -rf -- "$backup_item" 2>/dev/null || removed=$?
+        else
+            rm -rf -- "$backup_item" 2>/dev/null || removed=$?
+        fi
+        if ((removed == 0)); then
             freed=$((freed + ${bsize:-0}))
             rm -f -- "${CHECKSUM_DIR:-$BACKUP_ROOT/.checksums}/$owner_uname/$(basename "$backup_item")${CHECKSUM_SUFFIX:-.sha256}" 2>/dev/null || true
             ((cleaned += 1))
+        else
+            failed=$((failed + 1))
         fi
     done
 
     if ((cleaned > 0)); then
         msg_ok "清理旧备份: $cleaned 个, 释放 $(bytes_to_human "$freed")"
+    fi
+    if ((failed)); then
+        msg_warn "有 $failed 个备份未成功清理，保留现场并请人工核查"
+        if [[ -v risk_result ]] && ((cleaned)); then risk_result=PARTIAL; fi
+        return 1
     fi
     return 0
 }
@@ -1132,6 +1191,14 @@ show_backup_chain() {
 #  6. remove_backup_schedule  —— 移除定时备份
 # ============================================================
 remove_backup_schedule() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk timer.backup.remove account "${1:-}" unknown _risk_impl_remove_backup_schedule "$@"
+    else
+        _risk_impl_remove_backup_schedule "$@"
+    fi
+}
+
+_risk_impl_remove_backup_schedule() {
     local username="$1"
 
     if [[ -z "$username" ]]; then
@@ -1721,6 +1788,14 @@ show_backup_batches() {
 #  12. restore_from_batch  —— 从批次备份恢复单个用户
 # ============================================================
 restore_from_batch() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk backup.restore.batch account "${2:-}" unknown _risk_impl_restore_from_batch "$@"
+    else
+        _risk_impl_restore_from_batch "$@"
+    fi
+}
+
+_risk_impl_restore_from_batch() {
     local batch_id="$1"
     local username="$2"
 
@@ -1784,8 +1859,13 @@ restore_from_batch() {
 
     if ! confirm_action "确认要恢复吗？"; then
         msg_info "已取消恢复"
+        if [[ -v risk_result ]]; then
+            risk_result=CANCELLED
+            risk_confirmation=cancelled
+        fi
         return 0
     fi
+    if [[ -v risk_confirmation ]]; then risk_confirmation=explicit; fi
 
     # 完整性强制校验（消除跳过 verify_before_restore 的漏洞）
     if ! declare -F verify_before_restore >/dev/null 2>&1; then

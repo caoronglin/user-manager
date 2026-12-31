@@ -98,6 +98,7 @@ type textViewLoadedMsg struct {
 	target     viewID
 	tab        int
 	monitorGPU bool
+	riskFilter int
 	text       string
 }
 
@@ -161,6 +162,7 @@ type model struct {
 	reportText  string
 	logTab      int
 	reportTab   int
+	riskFilter  int
 	opsTab      int
 	monitorGPU  bool
 	autoMonitor bool
@@ -311,13 +313,17 @@ func (m model) loadTextViewCmd(target viewID, logTab int) tea.Cmd {
 				txt = pm.Summary + "\n\n" + m.backend.LoadOverview()
 			}
 		case viewLogs:
-			txt = m.backend.LoadLogs(logTab)
+			if logTab == 4 {
+				txt = m.backend.LoadHighRisk(riskFilterName(m.riskFilter))
+			} else {
+				txt = m.backend.LoadLogs(logTab)
+			}
 		case viewActions:
 			txt = m.backend.LoadOpsTab(logTab)
 		case viewReports:
 			txt = m.backend.LoadReport(logTab)
 		}
-		return textViewLoadedMsg{target: target, tab: logTab, monitorGPU: monitorGPU, text: txt}
+		return textViewLoadedMsg{target: target, tab: logTab, monitorGPU: monitorGPU, riskFilter: m.riskFilter, text: txt}
 	}
 }
 

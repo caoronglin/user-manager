@@ -115,7 +115,7 @@ passwd)
             exit 2
         }
     fi
-    printf '%s\n' "$new_pass" | priv_chpasswd "$target_user" || exit $?
+    printf '%s:%s\n' "$target_user" "$new_pass" | priv_chpasswd || exit $?
     if command -v pdbedit >/dev/null 2>&1 && declare -F smb_set_password >/dev/null 2>&1; then
         smb_set_password "$target_user" "$new_pass" 2>/dev/null || msg_warn "Linux 密码已修改，SMB 密码同步跳过"
     fi
@@ -145,6 +145,7 @@ delete)
         esac
     done
     ((confirm_yes == 1)) || {
+        audit_risk_rejected user.delete account "$target_user" DENIED denied || true
         echo "安全拒绝: 非交互删除用户必须显式传递 --yes" >&2
         exit 2
     }
@@ -155,7 +156,7 @@ delete)
             exit 1
         }
     fi
-    delete_user "$target_user" || exit $?
+    UM_RISK_CONFIRMATION=explicit delete_user "$target_user" || exit $?
     record_user_event "$target_user" "delete" "CLI 删除" "" "" "" || true
     echo "已删除用户: $target_user"
     ;;

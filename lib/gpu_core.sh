@@ -273,6 +273,14 @@ gpu_validate_preset_args() {
 }
 
 gpu_apply_user_preset() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk gpu.policy account "${1:-}" unknown _risk_impl_gpu_apply_user_preset "$@"
+    else
+        _risk_impl_gpu_apply_user_preset "$@"
+    fi
+}
+
+_risk_impl_gpu_apply_user_preset() {
     local username="${1:-}" preset="${2:-}" gpu_ids="${3:-}"
     gpu_validate_preset_args "$username" "$preset" "$gpu_ids" || return 1
 
@@ -344,9 +352,6 @@ POLICYEOF
         fi
     fi
 
-    if declare -F audit_record_high_risk >/dev/null 2>&1; then
-        audit_record_high_risk "gpu.policy" "$username" "preset=${preset} cuda=${cuda_val:-none}" || true
-    fi
     printf '已为用户 %s 应用 GPU 预设策略: %s (%s)
 ' "$username" "$preset" "$desc"
 }

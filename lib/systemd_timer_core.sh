@@ -212,6 +212,14 @@ systemd_timer_render_profile_timer() {
 }
 
 systemd_timer_install_profile() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk timer.install unit "${1:-}" unknown _risk_impl_systemd_timer_install_profile "$@"
+    else
+        _risk_impl_systemd_timer_install_profile "$@"
+    fi
+}
+
+_risk_impl_systemd_timer_install_profile() {
     local profile="${1:-}"
     local service_path timer_path
 
@@ -247,6 +255,14 @@ systemd_timer_show_logs() {
 }
 
 systemd_timer_remove() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk timer.remove unit "${1:-}" unknown _risk_impl_systemd_timer_remove "$@"
+    else
+        _risk_impl_systemd_timer_remove "$@"
+    fi
+}
+
+_risk_impl_systemd_timer_remove() {
     local name base_name service_path timer_path
 
     name="${1:-}"

@@ -77,7 +77,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.monitorText = msg.text
 		case viewLogs:
-			if msg.tab != m.logTab {
+			if msg.tab != m.logTab || (msg.tab == 4 && msg.riskFilter != m.riskFilter) {
 				return m, nil
 			}
 			m.logsText = msg.text
@@ -194,9 +194,24 @@ func (m model) updateModal(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.clearModalSecrets()
 		return m, tea.Quit
 	case "esc":
+		action, target := "", m.modalTarget
+		switch m.modal {
+		case modalConfirmDelete:
+			action = "user.delete"
+		case modalSSHPolicy:
+			action, target = "ssh.policy", "sshd"
+		}
 		m.clearModalSecrets()
 		m.modal = modalNone
 		m.modalErr = ""
+		if action != "" && m.backend != nil {
+			return m, func() tea.Msg {
+				if err := m.backend.AuditCancellation(action, target); err != nil {
+					return actionDoneMsg{summary: "已取消；高危审计记录写入失败", err: err}
+				}
+				return nil
+			}
+		}
 		return m, nil
 	case "tab", "down":
 		if len(m.inputs) > 1 {
@@ -728,8 +743,15 @@ func (m model) updateMainKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.logTab = 3
 			m.loading = true
 			return m, tea.Batch(m.spinner.Tick, m.loadTextViewCmd(viewLogs, m.logTab))
+		case "v":
+			if m.logTab == 4 {
+				m.riskFilter = (m.riskFilter + 1) % len(riskResultFilters)
+				m.loading = true
+				return m, tea.Batch(m.spinner.Tick, m.loadTextViewCmd(viewLogs, m.logTab))
+			}
 		case "f5", "x":
 			m.logTab = 4
+			m.riskFilter = 0
 			m.loading = true
 			return m, tea.Batch(m.spinner.Tick, m.loadTextViewCmd(viewLogs, m.logTab))
 		}
