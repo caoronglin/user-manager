@@ -241,23 +241,23 @@ setup_conda_shell_integration() {
     local shell_name=""
 
     case "${user_shell##*/}" in
-        bash)
-            shell_rc="${user_home}/.bashrc"
-            shell_name="bash"
-            ;;
-        zsh)
-            shell_rc="${user_home}/.zshrc"
-            shell_name="zsh"
-            ;;
-        fish)
-            shell_rc="${user_home}/.config/fish/config.fish"
-            shell_name="fish"
-            ;;
-        *)
-            msg_warn "不支持的 shell: ${user_shell##*/}"
-            msg_info "用户需要手动运行: ${miniforge_path}/bin/conda init"
-            return 0
-            ;;
+    bash)
+        shell_rc="${user_home}/.bashrc"
+        shell_name="bash"
+        ;;
+    zsh)
+        shell_rc="${user_home}/.zshrc"
+        shell_name="zsh"
+        ;;
+    fish)
+        shell_rc="${user_home}/.config/fish/config.fish"
+        shell_name="fish"
+        ;;
+    *)
+        msg_warn "不支持的 shell: ${user_shell##*/}"
+        msg_info "用户需要手动运行: ${miniforge_path}/bin/conda init"
+        return 0
+        ;;
     esac
 
     # 检查是否已经初始化

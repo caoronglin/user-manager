@@ -25,9 +25,11 @@ out=$(call ssh jails)
 out=$(MOCK_DENIED=1 call ssh jails 2>&1) && exit 1
 [[ "$out" == *permission-denied* && "$out" == *不可用* ]]
 echo 'PASS actual jail listing and denied distinction'
-call resource --ulimit-current | grep -q '当前进程'
+out=$(call resource --ulimit-current)
+[[ "$out" == *当前进程* ]]
 hard=$(ulimit -H -n)
-call resource --ulimit-plan nofile 1 "$hard" | grep -Fq 'ulimit -S -n 1'
+out=$(call resource --ulimit-plan nofile 1 "$hard")
+[[ "$out" == *'ulimit -S -n 1'* ]]
 ! call resource --ulimit-plan nofile unlimited 10 >/dev/null 2>&1
 echo 'PASS ulimit current, session-only plan and invalid soft/hard'
 mkdir -p "$tmp/backups/Alice"
