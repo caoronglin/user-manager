@@ -97,3 +97,14 @@ rewrite_root_crontab_without_literal '/usr/local/bin/new.sh'
 cron_mode=absent set_root_crontab_script_line "$target" "0 5 * * * $target"
 [[ "$(cat "$state")" == "0 5 * * * $target" ]]
 echo "PASS: denied cron reads make no writes; a known empty table works; one install preserves unrelated tasks and comments"
+
+BACKUP_ROOT="$tmp/catalog"
+mkdir -p "$BACKUP_ROOT/demo/full_fixture"
+idx="$BACKUP_ROOT/demo/.backup_index.json"
+printf 'broken catalog' >"$idx"
+if update_backup_index demo full "$BACKUP_ROOT/demo/full_fixture" 2>/dev/null; then exit 1; fi
+[[ "$(cat "$idx")" == 'broken catalog' && -d "$BACKUP_ROOT/demo/full_fixture" ]]
+rm -- "$idx"
+update_backup_index demo full "$BACKUP_ROOT/demo/full_fixture"
+jq -e '.backups[0].id == "full_fixture" and .backups[0].depends_on == null' "$idx" >/dev/null
+echo "PASS: an unparseable catalog is preserved and reported; a fresh catalog is valid JSON"

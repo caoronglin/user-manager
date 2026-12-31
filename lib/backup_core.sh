@@ -411,17 +411,26 @@ manual_backup_user() {
     bsize=$(du -sh "$backup_target" 2>/dev/null | cut -f1)
 
     echo ""
+    local incomplete=0
+    if [[ "${BACKUP_AUTO_VERIFY:-true}" == true ]]; then
+        if ! declare -F auto_checksum_after_backup >/dev/null || ! auto_checksum_after_backup "$backup_target" "$username"; then
+            msg_warn "文件已保留，但校验清单未生成"
+            incomplete=1
+        fi
+    fi
+    if ! update_backup_index "$username" "$backup_type" "$backup_target" "${last_backup:-}"; then
+        msg_warn "文件已保留，但备份索引未更新；请检查现有索引、jq 和目录权限"
+        incomplete=1
+    fi
+    if ((incomplete)); then
+        record_user_event "$username" "backup_partial" "手动备份未完成验证或登记: $backup_target"
+        return 1
+    fi
     msg_ok "备份完成"
     draw_info_card "备份类型:" "$backup_type ($effective_fmt)"
     draw_info_card "备份大小:" "$bsize"
     draw_info_card "耗时:" "${elapsed}s"
     record_user_event "$username" "backup" "手动${backup_type}(${effective_fmt})备份到 $backup_target"
-    # 自动生成校验和
-    if declare -f auto_checksum_after_backup &>/dev/null; then
-        auto_checksum_after_backup "$backup_target" "$username"
-    fi
-    # 更新备份索引
-    update_backup_index "$username" "$backup_type" "$backup_target" "${last_backup:-}"
     return 0
 }
 
@@ -1034,29 +1043,29 @@ update_backup_index() {
     local checksum_file="${CHECKSUM_DIR:-$BACKUP_ROOT/.checksums}/$username/${backup_id}${CHECKSUM_SUFFIX:-.sha256}"
     [[ -f "$checksum_file" ]] && checksum_status="generated"
 
-    local depends_value="null"
-    [[ -n "$depends_on" ]] && depends_value="\"$(basename "$depends_on")\""
-
-    if command -v jq &>/dev/null; then
-        local entry
-        entry=$(jq -n --arg id "$backup_id" --arg type "$backup_type" --arg fmt "$bformat" \
-            --arg ts "$timestamp" --arg cs "$checksum_status" \
-            --argjson size "$bsize" \
-            "{id: \$id, type: \$type, format: \$fmt, timestamp: \$ts, depends_on: $depends_value, size: \$size, checksum: \$cs}")
-
-        if [[ -f "$index_file" ]]; then
-            local tmp_file
-            tmp_file=$(mktemp)
-            jq --argjson entry "$entry" \
-                '.backups += [$entry] | .backups |= sort_by(.timestamp) | .last_updated = now' \
-                "$index_file" >"$tmp_file" 2>/dev/null && mv "$tmp_file" "$index_file"
-        else
-            mkdir -p "$(dirname "$index_file")"
-            jq -n --arg user "$username" --argjson entry "$entry" \
-                '{username: $user, backups: [$entry], last_updated: now}' >"$index_file"
+    local depends_basename="" entry tmp_file
+    [[ -z "$depends_on" ]] || depends_basename=$(basename "$depends_on")
+    command -v jq >/dev/null || return 1
+    entry=$(jq -n --arg id "$backup_id" --arg type "$backup_type" --arg fmt "$bformat" \
+        --arg ts "$timestamp" --arg cs "$checksum_status" --arg dep "$depends_basename" --argjson size "$bsize" \
+        '{id:$id,type:$type,format:$fmt,timestamp:$ts,depends_on:(if $dep == "" then null else $dep end),size:$size,checksum:$cs}') || return 1
+    tmp_file=$(mktemp -- "${index_file}.tmp.XXXXXX") || return 1
+    if [[ -e "$index_file" ]]; then
+        if [[ -L "$index_file" || ! -f "$index_file" ]] || ! jq -e --argjson entry "$entry" \
+            'select(type=="object" and (.backups|type)=="array")|.backups += [$entry] | .backups |= sort_by(.timestamp) | .last_updated = now' \
+            "$index_file" >"$tmp_file"; then
+            rm -f -- "$tmp_file"
+            return 1
         fi
+    elif ! jq -n --arg user "$username" --argjson entry "$entry" \
+        '{username:$user, backups:[$entry], last_updated:now}' >"$tmp_file"; then
+        rm -f -- "$tmp_file"
+        return 1
     fi
-
+    if ! mv -fT -- "$tmp_file" "$index_file"; then
+        rm -f -- "$tmp_file"
+        return 1
+    fi
     return 0
 }
 
