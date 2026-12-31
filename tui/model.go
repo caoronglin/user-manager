@@ -65,6 +65,7 @@ const (
 	modalBackupUser
 	modalSSHRecordFailure
 	modalSSHCheckIP
+	modalSSHPolicy
 	modalSSHUnbanIP
 	modalApplyGPU
 )
@@ -97,6 +98,7 @@ type textViewLoadedMsg struct {
 	target     viewID
 	tab        int
 	monitorGPU bool
+	riskFilter int
 	text       string
 }
 
@@ -110,8 +112,11 @@ type classicExecDoneMsg struct {
 }
 
 type model struct {
-	backend  *Backend
-	hostname string
+	jumpOpen                 bool
+	jumpQuery                string
+	jumpCursor, readerOffset int
+	backend                  *Backend
+	hostname                 string
 
 	width  int
 	height int
@@ -157,19 +162,21 @@ type model struct {
 	reportText  string
 	logTab      int
 	reportTab   int
+	riskFilter  int
 	opsTab      int
 	monitorGPU  bool
 	autoMonitor bool
 	viewport    viewport.Model
 
 	// Modal prompt state
-	modal       modalKind
-	modalTitle  string
-	modalHint   string
-	modalErr    string
-	inputs      []textinput.Model
-	inputFocus  int
-	modalTarget string
+	modal        modalKind
+	modalTitle   string
+	modalHint    string
+	revealSecret bool
+	modalErr     string
+	inputs       []textinput.Model
+	inputFocus   int
+	modalTarget  string
 }
 
 func newInitialModel(b *Backend) model {
@@ -306,13 +313,17 @@ func (m model) loadTextViewCmd(target viewID, logTab int) tea.Cmd {
 				txt = pm.Summary + "\n\n" + m.backend.LoadOverview()
 			}
 		case viewLogs:
-			txt = m.backend.LoadLogs(logTab)
+			if logTab == 4 {
+				txt = m.backend.LoadHighRisk(riskFilterName(m.riskFilter))
+			} else {
+				txt = m.backend.LoadLogs(logTab)
+			}
 		case viewActions:
 			txt = m.backend.LoadOpsTab(logTab)
 		case viewReports:
 			txt = m.backend.LoadReport(logTab)
 		}
-		return textViewLoadedMsg{target: target, tab: logTab, monitorGPU: monitorGPU, text: txt}
+		return textViewLoadedMsg{target: target, tab: logTab, monitorGPU: monitorGPU, riskFilter: m.riskFilter, text: txt}
 	}
 }
 
@@ -391,6 +402,7 @@ func (m model) openModal(kind modalKind, title, hint, target string, prompts ...
 	m.modalTitle = title
 	m.modalHint = hint
 	m.modalErr = ""
+	m.revealSecret = false
 	m.modalTarget = target
 	m.inputFocus = 0
 	m.inputs = make([]textinput.Model, len(prompts))
@@ -404,6 +416,7 @@ func (m model) openModal(kind modalKind, title, hint, target string, prompts ...
 		maxFieldW := max(14, boxW-8-runewidth.StringWidth(ti.Prompt))
 		ti.Width = min(38, maxFieldW)
 		if spec.secret {
+			ti.CharLimit = 0 // Never silently truncate a pasted password.
 			ti.EchoMode = textinput.EchoPassword
 			ti.EchoCharacter = '*'
 		}

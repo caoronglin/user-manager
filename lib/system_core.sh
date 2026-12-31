@@ -782,13 +782,25 @@ run_full_hardware_check() {
 # Cron 辅助函数（从 common.sh 迁移）
 # ============================================================
 
-read_root_crontab() {
+read_root_crontab() (
+    umask 077
+    local tmp rc=0
+    tmp=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$tmp"' EXIT
     if declare -F priv_crontab >/dev/null 2>&1; then
-        priv_crontab -l 2>/dev/null || true
+        LC_ALL=C priv_crontab -l >"$tmp/table" 2>"$tmp/error" || rc=$?
     else
-        run_privileged crontab -l 2>/dev/null || true
+        LC_ALL=C run_privileged crontab -l >"$tmp/table" 2>"$tmp/error" || rc=$?
     fi
-}
+    if ((rc == 0)); then
+        cat "$tmp/table"
+    elif ((rc == 1)) && [[ ! -s "$tmp/table" && "$(cat "$tmp/error")" == "no crontab for root" ]]; then
+        return 0
+    else
+        printf '无法读取管理员定时任务，未按空列表处理。\n' >&2
+        return 1
+    fi
+)
 
 install_root_crontab() {
     if declare -F priv_crontab >/dev/null 2>&1; then
@@ -798,18 +810,36 @@ install_root_crontab() {
     fi
 }
 
-rewrite_root_crontab_without_literal() {
-    local literal="$1"
-    { read_root_crontab | grep -vF -- "$literal" || true; } | install_root_crontab
-}
-
-append_root_crontab_line() {
-    local line="$1"
+# Read the complete table before preparing a replacement. Never install a partial read.
+# Only the project's own entries (whose command is the exact script) are touched.
+_edit_managed_root_crontab() (
+    umask 077
+    local mode="$1" script="$2" value="${3:-}" tmp row
+    tmp=$(mktemp -d) || return 1
+    trap 'rm -rf -- "$tmp"' EXIT
+    read_root_crontab >"$tmp/old" || return 1
     {
-        read_root_crontab
-        printf '%s\n' "$line"
-    } | install_root_crontab
-}
+        while IFS= read -r row || [[ -n "$row" ]]; do
+            if [[ "$mode" != append && "$row" =~ ^[[:space:]]*[^#[:space:]]+([[:space:]]+[^[:space:]]+){4}[[:space:]]+([^[:space:]]+)[[:space:]]*$ && "${BASH_REMATCH[2]}" == "$script" ]]; then
+                if [[ "$mode" == move ]]; then
+                    printf '%s\n' "${row/"$script"/"$value"}" || return 1
+                fi
+                continue
+            fi
+            printf '%s\n' "$row" || return 1
+        done <"$tmp/old"
+        if [[ "$mode" == set || "$mode" == append ]]; then
+            printf '%s\n' "$value" || return 1
+        fi
+    } >"$tmp/new" || return 1
+    cmp -s "$tmp/old" "$tmp/new" && return 0
+    install_root_crontab <"$tmp/new"
+)
+
+rewrite_root_crontab_without_literal() { _edit_managed_root_crontab remove "$1"; }
+set_root_crontab_script_line() { _edit_managed_root_crontab set "$1" "$2"; }
+move_root_crontab_script() { _edit_managed_root_crontab move "$1" "$2"; }
+append_root_crontab_line() { _edit_managed_root_crontab append "" "$1"; }
 
 find_root_crontab_line() {
     local literal="$1"

@@ -129,7 +129,7 @@ func TestValidatorsRejectMaliciousInputs(t *testing.T) {
 	if err := ValidateUsername("alice_01"); err != nil {
 		t.Fatalf("expected valid username, got %v", err)
 	}
-	for _, bad := range []string{"", "-rf", "root;id", "../etc", "Alice", "a\nb"} {
+	for _, bad := range []string{"", "-rf", "root;id", "../etc", "ROOT", "a\nb"} {
 		if err := ValidateUsername(bad); err == nil {
 			t.Fatalf("expected ValidateUsername(%q) to fail", bad)
 		}

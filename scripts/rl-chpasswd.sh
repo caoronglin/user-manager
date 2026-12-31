@@ -52,13 +52,13 @@ fi
 rl_user="$1"
 
 # 用户名白名单校验（用户名字符集仅由 wrapper 把关；LC_ALL=C 下正则不受 locale 影响）
-if [[ ! "$rl_user" =~ ^[a-z_][a-z0-9_-]*$ ]]; then
+if [[ ! "$rl_user" =~ ^[A-Za-z_][A-Za-z0-9_-]{0,30}$ ]]; then
     echo "rl-chpasswd: 非法用户名 '$rl_user'" >&2
     exit 1
 fi
 
 # 禁止修改 root 密码（sudoers 反向规则之外的双重防护）
-if [[ "$rl_user" == "root" ]]; then
+if [[ "${rl_user,,}" == "root" ]]; then
     echo "rl-chpasswd: 禁止修改 root 密码" >&2
     exit 1
 fi

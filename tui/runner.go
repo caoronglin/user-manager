@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +27,7 @@ const (
 )
 
 var (
-	reUsername   = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
+	reUsername   = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]{0,30}$`)
 	reQuotaSpec  = regexp.MustCompile(`^[1-9][0-9]*[KMGTkmgt]?$`)
 	reCPUQuota   = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?%$`)
 	reMemorySpec = regexp.MustCompile(`^([1-9][0-9]*[KMGTP]?|[0-9]+(\.[0-9]+)?%|infinity)$`)
@@ -56,10 +58,25 @@ func ValidateGPUIDs(ids string) error {
 
 // ValidateUsername enforces strict Linux username syntax and blocks option injection.
 func ValidateUsername(u string) error {
-	if !reUsername.MatchString(u) {
-		return fmt.Errorf("非法用户名 %q（需以小写字母或下划线开头，仅含小写字母/数字/_/-，最长32字符）", u)
+	if !reUsername.MatchString(u) || strings.EqualFold(u, "root") {
+		return fmt.Errorf("非法用户名 %q（需以字母或下划线开头，仅含字母/数字/_/-，最长31字符）", u)
 	}
 	return nil
+}
+
+func ValidatePassword(p string) error {
+	if p == "" || strings.ContainsAny(p, "\r\n\x00") {
+		return errors.New("密码不能为空或含换行/NUL字符")
+	}
+	return nil
+}
+
+func GeneratePassword() (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return "Aa!" + hex.EncodeToString(b[:]), nil
 }
 
 // ValidateIP enforces strict IPv4/IPv6 parsing.
@@ -548,11 +565,11 @@ func (b *Backend) LoadStorageVisual() string {
 
 func (b *Backend) LoadSMBStatus() string {
 	var (
-		storageBlock       string
-		s1, e1, s2, e2     string
-		s3, e3             string
-		err3               error
-		wg                 sync.WaitGroup
+		storageBlock   string
+		s1, e1, s2, e2 string
+		s3, e3         string
+		err3           error
+		wg             sync.WaitGroup
 	)
 	wg.Add(4)
 	go func() {
@@ -596,10 +613,33 @@ func (b *Backend) LoadLogs(tab int) string {
 	case 3:
 		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-doctor.sh"))
 		return combineOut(s, e)
-	default:
-		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "high-risk-audit", "60")
+	case 5:
+		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-ssh-guard.sh"), "jails")
 		return combineOut(s, e)
+	default:
+		return b.LoadHighRisk("all")
 	}
+}
+
+func (b *Backend) AuditCancellation(action, target string) error {
+	_, _, err := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "audit-cancel", action, target)
+	return err
+}
+
+var riskResultFilters = []string{"all", "FAILED", "DENIED", "CANCELLED", "PARTIAL", "SUCCESS", "STARTED"}
+
+func riskFilterName(i int) string {
+	if i < 0 || i >= len(riskResultFilters) {
+		return "all"
+	}
+	return riskResultFilters[i]
+}
+func (b *Backend) LoadHighRisk(result string) string {
+	out, stderr, err := b.Exec.Run(b.ScriptPath("scripts/rl-ops-center.sh"), "high-risk-audit", "60", "all", result)
+	if err != nil {
+		return "高危审计不可读：当前账户权限、日志路径或 Python 3 不可用。\n" + combineOut(out, stderr)
+	}
+	return "筛选： " + result + " · V 切换结果 · x 显示全部\n" + combineOut(out, stderr)
 }
 
 func (b *Backend) LoadActions() string {
@@ -682,8 +722,7 @@ func (b *Backend) UserSetPassword(username, newPass string) (string, error) {
 	if err := ValidateUsername(username); err != nil {
 		return err.Error(), err
 	}
-	if strings.ContainsAny(newPass, "\r\n") || len(newPass) < 8 {
-		err := errors.New("密码长度至少 8 位且不能包含换行符")
+	if err := ValidatePassword(newPass); err != nil {
 		return err.Error(), err
 	}
 	stdout, stderr, err := b.Exec.RunWithStdin(newPass+"\n", b.ScriptPath("scripts/rl-user-manage.sh"), "passwd", username)
@@ -695,8 +734,7 @@ func (b *Backend) UserCreate(username, password, homeDir string, miniforge bool)
 	if err := ValidateUsername(username); err != nil {
 		return err.Error(), err
 	}
-	if strings.ContainsAny(password, "\r\n") || len(password) < 8 {
-		err := errors.New("密码长度至少 8 位且不能包含换行符")
+	if err := ValidatePassword(password); err != nil {
 		return err.Error(), err
 	}
 	if err := ValidateHomeDir(homeDir); err != nil {
@@ -769,6 +807,10 @@ func firstLine(s string) string {
 }
 
 func (b *Backend) LoadReport(tab int) string {
+	if tab == 5 {
+		s, e, _ := b.Exec.Run(b.ScriptPath("scripts/rl-user-resource.sh"), "--ulimit-current")
+		return combineOut(s, e)
+	}
 	sub := "report-summary"
 	switch tab {
 	case 1:

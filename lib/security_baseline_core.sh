@@ -212,6 +212,38 @@ security_baseline_show_recent_auth_failures() {
     return 1
 }
 
+security_baseline_fail2ban_readonly() {
+    local mode="${1:-all}" summary jails jail report failed=0
+    _security_baseline_require_fail2ban_client || return 1
+    # Intentionally no sudo/run_privileged here. Root may use the same query,
+    # ordinary HPC users only see what the daemon/socket already grants.
+    if ! summary=$("$SECURITY_BASELINE_FAIL2BAN_CLIENT_BIN" status 2>&1); then
+        printf 'Fail2ban 状态不可用（服务、socket 或访问权限）: %s\n' "$summary" >&2
+        return 1
+    fi
+    if [[ "$mode" == all ]]; then
+        printf '%s\n' "$summary"
+        jails=$(awk -F'Jail list:' '/Jail list:/ {gsub(/[[:space:]]/, "", $2); gsub(/,/, "\n", $2); print $2}' <<<"$summary")
+    else
+        jails="$mode"
+    fi
+    while IFS= read -r jail; do
+        [[ -n "$jail" ]] || continue
+        if [[ ! "$jail" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            printf '无法识别 jail 名称\n' >&2
+            failed=1
+            continue
+        fi
+        if report=$("$SECURITY_BASELINE_FAIL2BAN_CLIENT_BIN" status "$jail" 2>&1); then
+            printf '\n=== jail: %s ===\n%s\n' "$jail" "$report"
+        else
+            printf '\n=== jail: %s ===\n状态不可读: %s\n' "$jail" "$report" >&2
+            failed=1
+        fi
+    done <<<"$jails"
+    return "$failed"
+}
+
 security_baseline_show_fail2ban_status() {
     local service_enabled="unknown"
     local service_active="unknown"
@@ -305,6 +337,14 @@ security_baseline_write_fail2ban_sshd_jail() {
 }
 
 security_baseline_configure_fail2ban_sshd_jail() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk ssh.fail2ban.policy unit "sshd" unknown _risk_impl_security_baseline_configure_fail2ban_sshd_jail "$@"
+    else
+        _risk_impl_security_baseline_configure_fail2ban_sshd_jail "$@"
+    fi
+}
+
+_risk_impl_security_baseline_configure_fail2ban_sshd_jail() {
     local bantime_seconds="${1:-300}"
     local findtime_seconds="${2:-300}"
     local maxretry="${3:-3}"
@@ -368,6 +408,14 @@ security_baseline_write_ssh_banner() {
 
 # shellcheck disable=SC2120
 security_baseline_configure_ssh_banner() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk ssh.banner host "sshd" unknown _risk_impl_security_baseline_configure_ssh_banner "$@"
+    else
+        _risk_impl_security_baseline_configure_ssh_banner "$@"
+    fi
+}
+
+_risk_impl_security_baseline_configure_ssh_banner() {
     local banner_file="${1:-$SECURITY_BASELINE_SSH_BANNER_FILE}"
     security_baseline_write_ssh_banner "$banner_file" >/dev/null || return 1
 
@@ -602,6 +650,14 @@ security_baseline_ssh_guard_record_success() {
 }
 
 security_baseline_ssh_guard_unban() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk ssh.unban ip "${1:-}" unknown _risk_impl_security_baseline_ssh_guard_unban "$@"
+    else
+        _risk_impl_security_baseline_ssh_guard_unban "$@"
+    fi
+}
+
+_risk_impl_security_baseline_ssh_guard_unban() {
     local ip="${1:-}"
     local safe_ip
     safe_ip=$(_security_baseline_ssh_guard_sanitize_ip "$ip") || {
@@ -612,14 +668,18 @@ security_baseline_ssh_guard_unban() {
     local lock_file="$state_dir/.guard.lock"
     if [[ -d "$state_dir" ]] && command -v flock >/dev/null 2>&1; then
         (
-            flock -x 9
-            rm -f -- "$state_dir/${safe_ip}.state" 2>/dev/null || true
-        ) 9>"$lock_file"
+            flock -x 9 || exit 1
+            rm -f -- "$state_dir/${safe_ip}.state" 2>/dev/null || return 1
+        ) 9>"$lock_file" || return 1
     else
-        rm -f -- "$state_dir/${safe_ip}.state" 2>/dev/null || true
+        rm -f -- "$state_dir/${safe_ip}.state" 2>/dev/null || return 1
     fi
     if [[ "${SECURITY_BASELINE_SSH_GUARD_DRY_RUN:-0}" != "1" ]] && command -v "$SECURITY_BASELINE_FAIL2BAN_CLIENT_BIN" >/dev/null 2>&1; then
-        "$SECURITY_BASELINE_FAIL2BAN_CLIENT_BIN" set sshd unbanip "$ip" >/dev/null 2>&1 || true
+        "$SECURITY_BASELINE_FAIL2BAN_CLIENT_BIN" set sshd unbanip "$ip" >/dev/null 2>&1 || {
+            _security_baseline_msg_err "本地守卫状态已处理，但无法确认 Fail2ban 解封；请核实权限与实际 jail"
+            if [[ -v risk_result ]]; then risk_result=PARTIAL; fi
+            return 1
+        }
     fi
     _security_baseline_msg_info "已解除 IP 封禁: $ip"
     return 0
@@ -663,6 +723,14 @@ security_baseline_ssh_guard_status() {
 }
 
 security_baseline_configure_ssh_3strike_policy() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk ssh.policy host "sshd" unknown _risk_impl_security_baseline_configure_ssh_3strike_policy "$@"
+    else
+        _risk_impl_security_baseline_configure_ssh_3strike_policy "$@"
+    fi
+}
+
+_risk_impl_security_baseline_configure_ssh_3strike_policy() {
     local project_root="${SCRIPT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
     security_baseline_configure_ssh_banner || return 1
     _security_baseline_write_text "$SECURITY_BASELINE_PAM_HOOK_FILE" \

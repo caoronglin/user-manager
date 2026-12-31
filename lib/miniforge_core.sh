@@ -104,15 +104,12 @@ install_miniforge_for_user() {
         return 1
     fi
 
-    # 检查是否已存在配置目录
-    if [[ -d "$full_install_path" ]]; then
-        msg_warn "检测到已有 Miniforge 配置: $full_install_path"
-        if ! confirm_action "是否覆盖配置？"; then
-            msg_info "跳过 Miniforge 配置"
-            return 0
-        fi
-        msg_step "删除旧配置目录..."
-        rm -rf "$full_install_path"
+    # Miniforge 前缀绑定绝对路径，不能靠移动旧环境再“回滚”。
+    # 安装只写全新路径；已有目录、文件或失效链接均保留原状。
+    if [[ -e "$full_install_path" || -L "$full_install_path" ]]; then
+        msg_err "目标已存在，未修改：$full_install_path"
+        msg_info "请另选尚不存在的路径安装，验证新环境后再决定如何处理旧环境。"
+        return 1
     fi
 
     msg_step "为用户 ${C_BOLD}$username${C_RESET} 启用 Miniforge/Mamba 配置..."
@@ -121,33 +118,43 @@ install_miniforge_for_user() {
     # 执行配置介质（批量模式）
     msg_info "准备 Miniforge/Mamba 文件（这可能需要几分钟）..."
 
-    if ! bash "$MINIFORGE_INSTALLER" -b -p "$full_install_path" 2>&1 | while read -r line; do
-        # 只显示关键信息
-        if [[ "$line" =~ (ERROR|PREFIX|installation\ finished) ]]; then
-            msg_info "  $line"
-        fi
-    done; then
-        msg_err "Miniforge/Mamba 配置失败"
-        rm -rf "$full_install_path"
+    if ! (
+        set -o pipefail
+        bash "$MINIFORGE_INSTALLER" -b -p "$full_install_path" 2>&1 | while IFS= read -r line; do
+            # 只显示关键信息
+            if [[ "$line" =~ (ERROR|PREFIX|installation\ finished) ]]; then
+                msg_info "  $line"
+            fi
+        done
+    ); then
+        msg_err "Miniforge/Mamba 配置失败；请检查安装日志及目标路径，未自动删除文件"
         return 1
     fi
 
     # 验证配置
     if [[ ! -f "${full_install_path}/bin/conda" ]]; then
-        msg_err "配置验证失败: conda 命令不存在"
-        rm -rf "$full_install_path"
+        msg_err "配置验证失败: conda 命令不存在；未自动删除文件"
         return 1
     fi
 
     # 设置正确的所有者和权限
-    priv_chown -R "$username:$username" "$full_install_path"
+    priv_chown -R "$username:$username" "$full_install_path" || {
+        msg_err "Miniforge 配置未完成；请检查目标目录及账号权限"
+        return 1
+    }
     msg_ok "Miniforge/Mamba 文件准备完成"
 
     # 配置 .condarc
-    configure_condarc_for_user "$username" "$full_install_path"
+    configure_condarc_for_user "$username" "$full_install_path" || {
+        msg_err "Miniforge 配置未完成；请检查目标目录及账号权限"
+        return 1
+    }
 
     # 设置 shell 集成
-    setup_conda_shell_integration "$username" "$full_install_path" "$user_home"
+    setup_conda_shell_integration "$username" "$full_install_path" "$user_home" || {
+        msg_err "Miniforge 配置未完成；请检查目标目录及账号权限"
+        return 1
+    }
 
     # 记录事件
     record_user_event "$username" "miniforge_install" "Miniforge" "" "$full_install_path"
@@ -177,31 +184,43 @@ configure_condarc_for_user() {
         local mirror="${CONDA_MIRROR_BASE:-https://mirrors.cernet.edu.cn/anaconda}"
 
         # 创建默认配置
-        cat >"$condarc_path" <<EOF
+        cat >"$condarc_path" <<EOF || {
 channels:
-  - defaults
   - conda-forge
   - bioconda
+  - defaults
+channel_priority: strict
 show_channel_urls: true
 default_channels:
   - ${mirror}/pkgs/main
   - ${mirror}/pkgs/r
-  - ${mirror}/pkgs/msys2
 custom_channels:
   conda-forge: ${mirror}/cloud
   pytorch: ${mirror}/cloud
-  bioconda: ${mirror}/cloud/bioconda
+  bioconda: ${mirror}/cloud
 auto_activate_base: false
 EOF
+            msg_err "无法写入 .condarc"
+            return 1
+        }
     else
         # 使用模板
-        cp "$CONDARC_TEMPLATE" "$condarc_path"
+        cp "$CONDARC_TEMPLATE" "$condarc_path" || {
+            msg_err "Miniforge 配置未完成；请检查目标目录及账号权限"
+            return 1
+        }
         msg_ok "使用配置模板: $CONDARC_TEMPLATE"
     fi
 
     # 设置权限
-    priv_chown "$username:$username" "$condarc_path"
-    chmod 644 "$condarc_path"
+    priv_chown "$username:$username" "$condarc_path" || {
+        msg_err "Miniforge 配置未完成；请检查目标目录及账号权限"
+        return 1
+    }
+    chmod 644 "$condarc_path" || {
+        msg_err "Miniforge 配置未完成；请检查目标目录及账号权限"
+        return 1
+    }
 
     msg_ok "Conda 配置完成: $condarc_path"
     return 0
@@ -290,9 +309,11 @@ fi
 EOF
         )
 
-        echo "" >>"$shell_rc"
-        echo "$conda_init_block" >>"$shell_rc"
-        priv_chown "$username:$username" "$shell_rc"
+        if ! printf '\n%s\n' "$conda_init_block" >>"$shell_rc" || ! priv_chown "$username:$username" "$shell_rc"; then
+            msg_err "无法写入或设置 Shell 初始化文件"
+            rm -f "$init_script"
+            return 1
+        fi
 
         msg_ok "手动添加 Shell 配置完成"
     fi

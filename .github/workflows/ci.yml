@@ -53,6 +53,9 @@ jobs:
         run: |
           go vet ./...
           go test -race -v ./...
+          python3 ../tests/test_terminal_ux_pty.py
+          bash ../tests/test_tui_backup_readonly.sh
+          bash ../tests/test_high_risk_audit.sh
 
       - name: Cross-Build TUI binaries (linux/amd64 & linux/arm64)
         run: |

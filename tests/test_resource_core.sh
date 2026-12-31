@@ -249,7 +249,6 @@ else
     test_fail "systemctl 成功时退出码退化: apply=$rl_apply_ok_rc reset=$rl_reset_ok_rc"
 fi
 
-
 test_start "安全审计：拒绝 systemd cgroup 属性换行注入与非法规格"
 if ! configure_resource_limits "$rl_test_uid" $'50%\nExecStart=/bin/sh' "1G" >/dev/null 2>&1 &&
     ! configure_resource_limits "$rl_test_uid" "0%" "1G" >/dev/null 2>&1 &&

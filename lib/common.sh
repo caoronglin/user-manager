@@ -108,7 +108,7 @@ run_privileged() {
     local base_cmd
     base_cmd="$(basename "$cmd")"
     case "$base_cmd" in
-    bash | sh | dash | zsh | ksh | csh | tcsh | fish | sudo | su | pkexec | doas | env |         python | python2 | python3 | perl | ruby | awk | gawk | mawk | nawk | lua | php | node |         nc | ncat | netcat | socat | vi | vim | nano | less | more | ed | edquota | visudo)
+    bash | sh | dash | zsh | ksh | csh | tcsh | fish | sudo | su | pkexec | doas | env | python | python2 | python3 | perl | ruby | awk | gawk | mawk | nawk | lua | php | node | nc | ncat | netcat | socat | vi | vim | nano | less | more | ed | edquota | visudo)
         msg_err "run_privileged: 拒绝执行高危 shell/解释器/编辑器 trampoline: $cmd"
         return 1
         ;;
@@ -145,12 +145,15 @@ run_as_user() {
         return 1
     fi
 
-    if [[ "$username" == "root" || "$username" == "0" ]]; then
+    if [[ "${username,,}" == "root" || "$username" == "0" ]]; then
         msg_err "run_as_user: 禁止切换为 root 提权"
         return 1
     fi
 
-    if ! (LC_ALL=C; [[ "$username" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]); then
+    if ! (
+        LC_ALL=C
+        [[ "$username" =~ ^[A-Za-z_][A-Za-z0-9_-]{0,30}$ ]]
+    ); then
         msg_err "run_as_user: 非法用户名: $username"
         return 1
     fi

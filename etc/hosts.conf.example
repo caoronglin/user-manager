@@ -18,5 +18,5 @@ local|当前主机|local||||local|builtin|yes
 # compute-01|GPU 计算节点 01|ssh|gpu-01.example.net|22|ops|gpu,prod|rack-a|yes
 # compute-02|GPU 计算节点 02|ssh|2001:db8::12|2222|ops|gpu,prod|rack-b|yes
 
-# 设为 no 后，该主机不会被 all 或 group:... 选择，也不能被显式执行。
+# 设为 no 后，该主机不会被 all、group:... 或 tag:... 选择，也不能被显式执行。
 # maintenance-01|维护中节点|ssh|192.0.2.50|22|ops|gpu|maintenance|no

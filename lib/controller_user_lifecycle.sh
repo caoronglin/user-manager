@@ -12,6 +12,9 @@ delete_user_account() {
     read_input "确认删除？输入用户名以确认"
     local confirm="$REPLY_INPUT"
     if [[ "$confirm" != "$username" ]]; then
+        if declare -F audit_risk_rejected >/dev/null; then
+            audit_risk_rejected user.delete account "$username" CANCELLED cancelled || msg_warn "取消记录未写入"
+        fi
         msg_info "已取消"
         return 0
     fi
@@ -39,7 +42,7 @@ delete_user_account() {
 
     remove_backup_schedule "$username" 2>/dev/null || true
 
-    delete_user "$username" || {
+    UM_RISK_CONFIRMATION=explicit delete_user "$username" || {
         msg_err "删除用户失败"
         release_lock
         return 1
@@ -172,7 +175,7 @@ rename_user_account() {
         if [[ -f "$old_script" ]]; then
             if ! priv_sed -i "s/${old_username}/${new_username}/g" "$old_script" ||
                 ! priv_mv "$old_script" "$new_script" ||
-                ! (read_root_crontab | sed "s|${old_script}|${new_script}|g" | install_root_crontab); then
+                ! move_root_crontab_script "$old_script" "$new_script"; then
                 migration_failed=1
                 msg_err "备份计划迁移不完整，需要核对 crontab"
             else

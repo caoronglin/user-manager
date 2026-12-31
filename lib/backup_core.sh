@@ -411,24 +411,50 @@ manual_backup_user() {
     bsize=$(du -sh "$backup_target" 2>/dev/null | cut -f1)
 
     echo ""
+    local incomplete=0
+    if [[ "${BACKUP_AUTO_VERIFY:-true}" == true ]]; then
+        if ! declare -F auto_checksum_after_backup >/dev/null || ! auto_checksum_after_backup "$backup_target" "$username"; then
+            msg_warn "文件已保留，但校验清单未生成"
+            incomplete=1
+        fi
+    fi
+    if ! update_backup_index "$username" "$backup_type" "$backup_target" "${last_backup:-}"; then
+        msg_warn "文件已保留，但备份索引未更新；请检查现有索引、jq 和目录权限"
+        incomplete=1
+    fi
+    if ((incomplete)); then
+        record_user_event "$username" "backup_partial" "手动备份未完成验证或登记: $backup_target"
+        return 1
+    fi
     msg_ok "备份完成"
     draw_info_card "备份类型:" "$backup_type ($effective_fmt)"
     draw_info_card "备份大小:" "$bsize"
     draw_info_card "耗时:" "${elapsed}s"
     record_user_event "$username" "backup" "手动${backup_type}(${effective_fmt})备份到 $backup_target"
-    # 自动生成校验和
-    if declare -f auto_checksum_after_backup &>/dev/null; then
-        auto_checksum_after_backup "$backup_target" "$username"
-    fi
-    # 更新备份索引
-    update_backup_index "$username" "$backup_type" "$backup_target" "${last_backup:-}"
     return 0
 }
 
 # ============================================================
 #  4. restore_user_backup  —— 恢复用户数据
 # ============================================================
+# NUL-separated rows: newest first; metadata, partials and symlinks are not restore points.
+_backup_restore_rows() {
+    local dir="$1"
+    find "$dir" -mindepth 1 -maxdepth 1 \
+        \( \( -type d \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' -o -name 'pre_restore_*' -o -name '2[0-9][0-9][0-9]*' \) \) \
+        -o \( -type f \( -name '*.tar.zst' -o -name '*.tar.xz' -o -name '*.sqfs' -o -name '*.cramfs' \) \) \) \
+        ! -name '.*' ! -name '*.tmp*' -printf '%T@ %p\0' | LC_ALL=C sort -z -nr
+}
+
 restore_user_backup() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk backup.restore account "${1:-}" unknown _risk_impl_restore_user_backup "$@"
+    else
+        _risk_impl_restore_user_backup "$@"
+    fi
+}
+
+_risk_impl_restore_user_backup() {
     local username="$1"
     local backup_name="$2"
 
@@ -437,7 +463,15 @@ restore_user_backup() {
         return 1
     fi
 
+    if [[ ! "$username" =~ ^[a-zA-Z_][a-zA-Z0-9_.-]*$ || "$username" == *".."* ]]; then
+        msg_err "无效的恢复账号"
+        return 1
+    fi
     local user_backup_dir="$BACKUP_ROOT/$username"
+    if [[ -L "$user_backup_dir" ]]; then
+        msg_err "恢复源必须是账号自身的备份目录"
+        return 1
+    fi
 
     # 路径穿越防护：规范化后必须位于 BACKUP_ROOT 下
     local canonical
@@ -458,13 +492,20 @@ restore_user_backup() {
     # 如果未指定备份点，使用最新的（支持压缩归档与传统目录）
     local backup_target=""
     if [[ -z "$backup_name" ]]; then
-        backup_target=$(_backup_list_points "$user_backup_dir" | tr '\0' '\n' | sort -r | head -n1)
+        local latest_row
+        if IFS= read -r -d '' latest_row < <(_backup_restore_rows "$user_backup_dir"); then
+            backup_target="${latest_row#* }"
+        fi
         if [[ -z "$backup_target" ]]; then
             msg_err "没有找到可用的备份点"
             return 1
         fi
         backup_name=$(basename "$backup_target")
     else
+        if [[ "$backup_name" == */* || "$backup_name" == .* ]]; then
+            msg_err "恢复点必须是本账号目录中的快照名称"
+            return 1
+        fi
         backup_target="$user_backup_dir/$backup_name"
         if [[ ! -e "$backup_target" ]]; then
             local candidate_ext
@@ -477,10 +518,14 @@ restore_user_backup() {
             done
         fi
 
-        # 路径穿越防护：备份点规范化后必须位于 BACKUP_ROOT 下
+        if [[ -L "$backup_target" ]]; then
+            msg_err "恢复点不能是符号链接"
+            return 1
+        fi
+        # An explicit restore point must belong to this account, not just BACKUP_ROOT.
         canonical=$(realpath -m -- "$backup_target")
         case "$canonical" in
-        "$BACKUP_ROOT"/*) ;;
+        "$user_backup_dir"/*) ;;
         *)
             msg_err "安全拒绝: 备份点路径不在 BACKUP_ROOT 下: $backup_name"
             return 1
@@ -516,8 +561,13 @@ restore_user_backup() {
 
     if ! confirm_action "确认要恢复吗？"; then
         msg_info "已取消恢复操作"
+        if [[ -v risk_result ]]; then
+            risk_result=CANCELLED
+            risk_confirmation=cancelled
+        fi
         return 0
     fi
+    if [[ -v risk_confirmation ]]; then risk_confirmation=explicit; fi
 
     # 目标备份不完整时拒绝恢复；需由调用入口加载 backup_verify.sh。
     if ! declare -F verify_before_restore >/dev/null 2>&1; then
@@ -586,6 +636,14 @@ restore_user_backup() {
 #  5. configure_backup_schedule  —— 配置定时备份
 # ============================================================
 configure_backup_schedule() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk timer.backup.install account "${1:-}" unknown _risk_impl_configure_backup_schedule "$@"
+    else
+        _risk_impl_configure_backup_schedule "$@"
+    fi
+}
+
+_risk_impl_configure_backup_schedule() {
     local username="$1"
     local backup_hour="$2"
 
@@ -772,35 +830,49 @@ CS_FILE="\$BACKUP_ROOT/.checksums/\$USER/\$(basename "\$BACKUP_TARGET").sha256"
 if [ -f "\$BACKUP_TARGET" ]; then
     (cd "\$BACKUP_ROOT/\$USER" && sha256sum "\$(basename "\$BACKUP_TARGET")") > "\${CS_FILE}.tmp.\$\$" && mv -f "\${CS_FILE}.tmp.\$\$" "\$CS_FILE"
 elif [ -d "\$BACKUP_TARGET" ]; then
-    (cd "\$BACKUP_TARGET" && find . -type f ! -name '*.sha256' -exec sha256sum {} +) > "\${CS_FILE}.tmp.\$\$" && mv -f "\${CS_FILE}.tmp.\$\$" "\$CS_FILE"
+    (cd "\$BACKUP_TARGET" && find . -type f -exec sha256sum -- {} +) > "\${CS_FILE}.tmp.\$\$" && mv -f "\${CS_FILE}.tmp.\$\$" "\$CS_FILE"
 fi
 [ -f "\$CS_FILE" ] && log_msg "校验文件已生成: \$CS_FILE"
 
 # ── 安全清理超期旧备份（最少保留 MIN_KEEP 个） ──
 log_msg "开始清理旧备份..."
-EXPIRED_LIST=\$(find "\$BACKUP_ROOT/\$USER" -maxdepth 1 \\( -type d -o -type f \\) \\
-    \\( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \\) ! -name '*.sha256' \\
-    -mtime +"$retention_days" -print 2>/dev/null | sort -r)
-if [ -n "\$EXPIRED_LIST" ]; then
-    TOTAL_BACKUPS=\$(find "\$BACKUP_ROOT/\$USER" -maxdepth 1 \\( -type d -o -type f \\) \\
-        \\( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \\) ! -name '*.sha256' 2>/dev/null | wc -l)
-    EXPIRED_COUNT=\$(echo "\$EXPIRED_LIST" | wc -l)
-    KEEP_COUNT=\$((TOTAL_BACKUPS - EXPIRED_COUNT))
-    if [ "\$KEEP_COUNT" -lt "\$MIN_KEEP" ]; then
-        SKIP_COUNT=\$((MIN_KEEP - KEEP_COUNT))
-        EXPIRED_LIST=\$(echo "\$EXPIRED_LIST" | tail -n +\$((SKIP_COUNT + 1)))
-    fi
-    CLEANED=0
-    while IFS= read -r bitem; do
-        [ -z "\$bitem" ] && continue
-        if [ "\$bitem" = "\$BACKUP_ROOT/\$USER"/* ]; then
-            rm -rf "\$bitem" 2>> "\$LOG_FILE" && {
-                rm -f "\$BACKUP_ROOT/.checksums/\$USER/\$(basename "\$bitem").sha256" 2>/dev/null || true
-                CLEANED=\$((CLEANED + 1))
-            }
+if [ -s "\$CS_FILE" ]; then
+    mapfile -d '' -t ITEMS < <(find "\$BACKUP_ROOT/\$USER" -mindepth 1 -maxdepth 1 \\( -type d -o -type f \\) \\
+        \\( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \\) ! -name '*.sha256' ! -name '*.tmp*' ! -name '*.log' \\
+        -printf '%T@ %p\\0' | sort -z -nr)
+    IDX=0
+    for row in "\${ITEMS[@]}"; do
+        bitem="\${row#* }"
+        IDX=\$((IDX + 1))
+        [ "\$IDX" -gt "\$MIN_KEEP" ] || continue
+        [ "\$bitem" != "\$BACKUP_TARGET" ] || continue
+        [ -n "\$(find "\$bitem" -maxdepth 0 -mtime "+\$RETENTION_DAYS" -printf x)" ] || continue
+        trusted=1
+        for audit_code in "\$MANAGER_DIR/lib/high_risk_audit.sh" "\$MANAGER_DIR/lib/high_risk_audit.py"; do
+            [ -f "\$audit_code" ] || { trusted=0; break; }
+            while [ "\$audit_code" != / ]; do
+                if [ -L "\$audit_code" ] || [ "\$(stat -c %u -- "\$audit_code" 2>/dev/null)" != 0 ] ||
+                    [ -n "\$(find "\$audit_code" -maxdepth 0 -perm /022 -printf x 2>/dev/null)" ]; then
+                    trusted=0
+                    break
+                fi
+                audit_code=\$(dirname -- "\$audit_code")
+            done
+        done
+        if [ "\$trusted" != 1 ]; then
+            log_msg "无法信任审计程序路径；保留历史备份，不执行自动清理"
+            break
         fi
-    done <<< "\$EXPIRED_LIST"
-    log_msg "清理完成: \$CLEANED 个旧备份"
+        source "\$MANAGER_DIR/lib/high_risk_audit.sh"
+        if declare -F audit_run_risk >/dev/null && audit_run_risk backup.purge.item path "\$bitem" automation rm -rf -- "\$bitem"; then
+            rm -f -- "\$BACKUP_ROOT/.checksums/\$USER/\$(basename "\$bitem").sha256"
+            log_msg "已按保留策略清理旧备份: \$bitem"
+        else
+            log_msg "旧备份清理失败: \$bitem"
+        fi
+    done
+else
+    log_msg "校验清单缺失或为空，本次跳过历史备份自动清理"
 fi
 
 # ── 日志轮转（超过10MB） ──
@@ -828,8 +900,7 @@ GENEOF
     msg_step "配置定时任务..."
     local cron_line="$cron_expr $script_path"
 
-    rewrite_root_crontab_without_literal "$script_path" >/dev/null 2>&1 || true
-    if append_root_crontab_line "$cron_line"; then
+    if set_root_crontab_script_line "$script_path" "$cron_line"; then
         echo ""
         msg_ok "定时备份任务配置成功"
         draw_info_card "备份时间:" "每天 ${backup_hour}:00"
@@ -845,9 +916,57 @@ GENEOF
 }
 
 # ============================================================
+# Preview retention using actual mtimes, not lexicographic names. The selected
+# entries are only known direct backup children; data/log/partial/symlink ignored.
+_backup_retention_rows() {
+    find "$1" -mindepth 1 -maxdepth 1 \( -type d -o -type f \) \
+        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) ! -name '*.sha256' ! -name '*.tmp*' ! -name '*.log' \
+        -printf '%T@ %p\0' | sort -z -nr
+}
+
+backup_retention_preview() {
+    local dir="$1" days="$2" keep="$3" base row stamp path size count=0 total=0
+    days=$(_backup_core_bounded_uint "$days" 36500) || return 2
+    keep=$(_backup_core_bounded_uint "$keep" 1000) || return 2
+    [[ -n "$dir" && -d "$dir" && -r "$dir" && -x "$dir" && ! -L "$dir" ]] || {
+        printf '无法读取指定的备份目录\n' >&2
+        return 1
+    }
+    base=$(realpath -e -- "$dir") || return 1
+    [[ "$base" != / && "$base" != /home && "$base" != /mnt ]] || return 2
+    printf '备份位置: %s\n仅预览自动清理范围（full_/inc_/auto_）；不含恢复前副本或其他归档。保留最近 %s 份且保留 %s 天以内的数据；预览不删除。\n' "$base" "$keep" "$days"
+    local -a rows=()
+    mapfile -d '' -t rows < <(_backup_retention_rows "$base")
+    for row in "${rows[@]}"; do
+        stamp="${row%% *}"
+        path="${row#* }"
+        count=$((count + 1))
+        if ((count <= keep)); then continue; fi
+        # Find -mtime +N retains completed N-day intervals.
+        if [[ -z $(find "$path" -maxdepth 0 -mtime "+$days" -printf x) ]]; then continue; fi
+        size=$(du -s -B1 -- "$path" 2>/dev/null | cut -f1) || size=unknown
+        if [[ "$size" =~ ^[0-9]+$ ]]; then total=$((total + size)); fi
+        printf '候选: %q  已分配字节=%s  时间=%s\n' "$path" "$size" "${stamp%%.*}"
+    done
+    local unmanaged
+    unmanaged=$(find "$base" -mindepth 1 -maxdepth 1 -type f \
+        ! -name 'full_*' ! -name 'inc_*' ! -name 'auto_*' ! -name '.*' ! -name '*.tmp*' \
+        \( -name '*.tar.zst' -o -name '*.tar.xz' -o -name '*.sqfs' -o -name '*.cramfs' \) -printf x | wc -c)
+    printf '自动策略未覆盖的归档: %d 份（不计入候选、不自动删除）。\n' "$unmanaged"
+    printf '快照总数: %s；候选占用上限估算: %s 字节（硬链接/共享块会降低实际释放量）。\n' "$count" "$total"
+}
+
 # 13. _safe_cleanup_backups - 安全清理旧备份
 # ============================================================
 _safe_cleanup_backups() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk backup.purge path "${1:-}" unknown _risk_impl__safe_cleanup_backups "$@"
+    else
+        _risk_impl__safe_cleanup_backups "$@"
+    fi
+}
+
+_risk_impl__safe_cleanup_backups() {
     local user_backup_dir="$1"
     local retention_days="${2-${BACKUP_RETENTION_DAYS:-7}}"
     local min_keep="${3-${BACKUP_MIN_KEEP:-3}}"
@@ -881,41 +1000,45 @@ _safe_cleanup_backups() {
         ;;
     esac
 
-    local cleanup_list
-    cleanup_list=$(find "$user_backup_dir" -maxdepth 1 \( -type d -o -type f \) \
-        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) ! -name '*.sha256' \
-        -mtime "+${retention_days}" -print 2>/dev/null | sort -r)
+    local -a rows=() cleanup_rows=()
+    local row backup_index=0 candidate
+    mapfile -d '' -t rows < <(_backup_retention_rows "$canonical")
+    for row in "${rows[@]}"; do
+        candidate="${row#* }"
+        backup_index=$((backup_index + 1))
+        if ((backup_index <= min_keep)); then continue; fi
+        [[ -n $(find "$candidate" -maxdepth 0 -mtime "+$retention_days" -printf x) ]] || continue
+        cleanup_rows+=("$candidate")
+    done
 
-    if [[ -z "$cleanup_list" ]]; then
-        return 0
-    fi
-
-    local total_backups
-    total_backups=$(find "$user_backup_dir" -maxdepth 1 \( -type d -o -type f \) \
-        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' \) ! -name '*.sha256' 2>/dev/null | wc -l)
-
-    local keep_count=$((total_backups - $(echo "$cleanup_list" | wc -l)))
-    if ((keep_count < min_keep)); then
-        cleanup_list=$(echo "$cleanup_list" | tail -n +$((min_keep - keep_count + 1)))
-        [[ -z "$cleanup_list" ]] && return 0
-    fi
-
-    local cleaned=0 freed=0 owner_uname
+    local cleaned=0 freed=0 owner_uname failed=0
     owner_uname=$(basename "$user_backup_dir")
     local backup_item
-    while IFS= read -r backup_item; do
-        [[ -z "$backup_item" ]] && continue
+    for backup_item in "${cleanup_rows[@]}"; do
         local bsize
         bsize=$(du -sb "$backup_item" 2>/dev/null | cut -f1)
-        freed=$((freed + ${bsize:-0}))
-        if rm -rf "$backup_item" 2>/dev/null; then
+        local removed=0
+        if declare -F audit_run_risk >/dev/null; then
+            audit_run_risk backup.purge.item path "$backup_item" automation rm -rf -- "$backup_item" 2>/dev/null || removed=$?
+        else
+            rm -rf -- "$backup_item" 2>/dev/null || removed=$?
+        fi
+        if ((removed == 0)); then
+            freed=$((freed + ${bsize:-0}))
             rm -f -- "${CHECKSUM_DIR:-$BACKUP_ROOT/.checksums}/$owner_uname/$(basename "$backup_item")${CHECKSUM_SUFFIX:-.sha256}" 2>/dev/null || true
             ((cleaned += 1))
+        else
+            failed=$((failed + 1))
         fi
-    done <<<"$cleanup_list"
+    done
 
     if ((cleaned > 0)); then
         msg_ok "清理旧备份: $cleaned 个, 释放 $(bytes_to_human "$freed")"
+    fi
+    if ((failed)); then
+        msg_warn "有 $failed 个备份未成功清理，保留现场并请人工核查"
+        if [[ -v risk_result ]] && ((cleaned)); then risk_result=PARTIAL; fi
+        return 1
     fi
     return 0
 }
@@ -979,29 +1102,29 @@ update_backup_index() {
     local checksum_file="${CHECKSUM_DIR:-$BACKUP_ROOT/.checksums}/$username/${backup_id}${CHECKSUM_SUFFIX:-.sha256}"
     [[ -f "$checksum_file" ]] && checksum_status="generated"
 
-    local depends_value="null"
-    [[ -n "$depends_on" ]] && depends_value="\"$(basename "$depends_on")\""
-
-    if command -v jq &>/dev/null; then
-        local entry
-        entry=$(jq -n --arg id "$backup_id" --arg type "$backup_type" --arg fmt "$bformat" \
-            --arg ts "$timestamp" --arg cs "$checksum_status" \
-            --argjson size "$bsize" \
-            "{id: \$id, type: \$type, format: \$fmt, timestamp: \$ts, depends_on: $depends_value, size: \$size, checksum: \$cs}")
-
-        if [[ -f "$index_file" ]]; then
-            local tmp_file
-            tmp_file=$(mktemp)
-            jq --argjson entry "$entry" \
-                '.backups += [$entry] | .backups |= sort_by(.timestamp) | .last_updated = now' \
-                "$index_file" >"$tmp_file" 2>/dev/null && mv "$tmp_file" "$index_file"
-        else
-            mkdir -p "$(dirname "$index_file")"
-            jq -n --arg user "$username" --argjson entry "$entry" \
-                '{username: $user, backups: [$entry], last_updated: now}' >"$index_file"
+    local depends_basename="" entry tmp_file
+    [[ -z "$depends_on" ]] || depends_basename=$(basename "$depends_on")
+    command -v jq >/dev/null || return 1
+    entry=$(jq -n --arg id "$backup_id" --arg type "$backup_type" --arg fmt "$bformat" \
+        --arg ts "$timestamp" --arg cs "$checksum_status" --arg dep "$depends_basename" --argjson size "$bsize" \
+        '{id:$id,type:$type,format:$fmt,timestamp:$ts,depends_on:(if $dep == "" then null else $dep end),size:$size,checksum:$cs}') || return 1
+    tmp_file=$(mktemp -- "${index_file}.tmp.XXXXXX") || return 1
+    if [[ -e "$index_file" ]]; then
+        if [[ -L "$index_file" || ! -f "$index_file" ]] || ! jq -e --argjson entry "$entry" \
+            'select(type=="object" and (.backups|type)=="array")|.backups += [$entry] | .backups |= sort_by(.timestamp) | .last_updated = now' \
+            "$index_file" >"$tmp_file"; then
+            rm -f -- "$tmp_file"
+            return 1
         fi
+    elif ! jq -n --arg user "$username" --argjson entry "$entry" \
+        '{username:$user, backups:[$entry], last_updated:now}' >"$tmp_file"; then
+        rm -f -- "$tmp_file"
+        return 1
     fi
-
+    if ! mv -fT -- "$tmp_file" "$index_file"; then
+        rm -f -- "$tmp_file"
+        return 1
+    fi
     return 0
 }
 
@@ -1068,6 +1191,14 @@ show_backup_chain() {
 #  6. remove_backup_schedule  —— 移除定时备份
 # ============================================================
 remove_backup_schedule() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk timer.backup.remove account "${1:-}" unknown _risk_impl_remove_backup_schedule "$@"
+    else
+        _risk_impl_remove_backup_schedule "$@"
+    fi
+}
+
+_risk_impl_remove_backup_schedule() {
     local username="$1"
 
     if [[ -z "$username" ]]; then
@@ -1093,11 +1224,17 @@ remove_backup_schedule() {
     msg_step "移除定时备份任务..."
 
     # 从 crontab 移除
-    rewrite_root_crontab_without_literal "$script_path" >/dev/null 2>&1 || true
+    if ! rewrite_root_crontab_without_literal "$script_path"; then
+        msg_err "无法更新管理员定时任务；未删除对应脚本"
+        return 1
+    fi
 
     # 删除备份脚本
     if [[ -f "$script_path" ]]; then
-        priv_rm -f "$script_path"
+        priv_rm -f "$script_path" || {
+            msg_err "定时条目已移除，但未能移除脚本"
+            return 1
+        }
         msg_ok "已删除备份脚本: $script_path"
     fi
 
@@ -1515,7 +1652,7 @@ if [[ \$rc -eq 0 ]]; then
         if [[ -f "\$user_backup_target" ]]; then
             (cd "\$BATCH_DIR" && sha256sum "\$(basename "\$user_backup_target")") > "\${cs_file}.tmp.\$\$" && mv -f "\${cs_file}.tmp.\$\$" "\$cs_file"
         else
-            (cd "\$user_backup_target" && find . -type f ! -name '*.sha256' -exec sha256sum {} +) > "\${cs_file}.tmp.\$\$" && mv -f "\${cs_file}.tmp.\$\$" "\$cs_file"
+            (cd "\$user_backup_target" && find . -type f -exec sha256sum -- {} +) > "\${cs_file}.tmp.\$\$" && mv -f "\${cs_file}.tmp.\$\$" "\$cs_file"
         fi
     fi
     bsize=\$(du -sh "\$user_backup_target" 2>/dev/null | cut -f1)
@@ -1651,6 +1788,14 @@ show_backup_batches() {
 #  12. restore_from_batch  —— 从批次备份恢复单个用户
 # ============================================================
 restore_from_batch() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk backup.restore.batch account "${2:-}" unknown _risk_impl_restore_from_batch "$@"
+    else
+        _risk_impl_restore_from_batch "$@"
+    fi
+}
+
+_risk_impl_restore_from_batch() {
     local batch_id="$1"
     local username="$2"
 
@@ -1714,8 +1859,13 @@ restore_from_batch() {
 
     if ! confirm_action "确认要恢复吗？"; then
         msg_info "已取消恢复"
+        if [[ -v risk_result ]]; then
+            risk_result=CANCELLED
+            risk_confirmation=cancelled
+        fi
         return 0
     fi
+    if [[ -v risk_confirmation ]]; then risk_confirmation=explicit; fi
 
     # 完整性强制校验（消除跳过 verify_before_restore 的漏洞）
     if ! declare -F verify_before_restore >/dev/null 2>&1; then

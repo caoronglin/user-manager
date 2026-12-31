@@ -69,6 +69,14 @@ func (m model) hitNavCompact(x, y int) (viewID, bool) {
 func (m model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	// 1. Help overlay: any left-click closes it.
 	if m.showHelp {
+		if msg.Button == tea.MouseButtonWheelUp {
+			m.readerMove("up", m.helpBody())
+			return m, nil
+		}
+		if msg.Button == tea.MouseButtonWheelDown {
+			m.readerMove("down", m.helpBody())
+			return m, nil
+		}
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 			m.showHelp = false
 		}
@@ -121,7 +129,7 @@ func (m model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m.handleMonitorMouse(msg.X, msg.Y, bx, by)
 	case viewLogs:
 		return m.handleTabBarMouse(msg.X, msg.Y, bx, by, "审计与诊断", []struct{ key, name string }{
-			{"a", "审计"}, {"s", "SSH"}, {"h", "配额"}, {"d", "体检"}, {"x", "高危"},
+			{"a", "审计"}, {"s", "SSH"}, {"h", "配额"}, {"d", "体检"}, {"x", "高危"}, {"f", "封禁"},
 		}, m.logTab, func(idx int) (tea.Model, tea.Cmd) {
 			m.logTab = idx
 			m.loading = true
@@ -173,55 +181,36 @@ func (m model) handleModalMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if msg.Action != tea.MouseActionPress || msg.Button != tea.MouseButtonLeft {
 		return m, nil
 	}
-	boxW := min(68, max(44, m.width-10))
-	// Estimate modal box height: border(2) + padding(2) + title(1) + hint + err + blank + inputs + blank + footer
-	innerLines := 1
+	// Measure the exact rendered box, including secret hints and focus-dependent buttons.
+	box := m.formBox()
+	w, h := lipgloss.Width(box), lipgloss.Height(box)
+	left, top := (m.width-w)/2, (m.height-h)/2
+	if msg.X < left || msg.X >= left+w || msg.Y < top || msg.Y >= top+h {
+		return m.updateModal(tea.KeyMsg{Type: tea.KeyEsc})
+	}
+	row, col := msg.Y-top, msg.X-left
+	first := 4
 	if m.modalHint != "" {
-		innerLines++
+		first++
 	}
 	if m.modalErr != "" {
-		innerLines += 2
+		first += 2
 	}
-	innerLines++ // blank before inputs
-	inputStartOffset := innerLines
-	innerLines += len(m.inputs)
-	innerLines += 2 // blank + action footer
-	boxH := innerLines + 4
-
-	startX := max(0, (m.width-boxW)/2)
-	startY := max(0, (m.height-boxH)/2)
-	boxRect := rect{startX, startY, startX + boxW, startY + boxH}
-
-	// Click outside modal cancels it.
-	if !boxRect.contains(msg.X, msg.Y) {
-		m.clearModalSecrets()
-		m.modal = modalNone
-		m.modalErr = ""
+	if idx := row - first; idx >= 0 && idx < len(m.inputs) && col >= 3 && col < w-3 {
+		m.inputs[m.inputFocus].Blur()
+		m.inputFocus = idx
+		m.inputs[idx].Focus()
 		return m, nil
 	}
-
-	// Relative Y inside modal content (after 1 border + 1 top padding = 2 rows).
-	relY := msg.Y - (startY + 2)
-	if relY >= inputStartOffset && relY < inputStartOffset+len(m.inputs) {
-		idx := relY - inputStartOffset
-		if idx != m.inputFocus && idx >= 0 && idx < len(m.inputs) {
-			m.inputs[m.inputFocus].Blur()
-			m.inputFocus = idx
-			m.inputs[m.inputFocus].Focus()
+	if row == h-3 {
+		ok, cancel := m.formActionLabels()
+		x := col - 3
+		if x >= 0 && x < lipgloss.Width(ok) {
+			return m.updateModal(tea.KeyMsg{Type: tea.KeyEnter})
 		}
-		return m, nil
-	}
-
-	// Bottom action line inside modal: left half = confirm/next, right half = cancel.
-	if relY >= inputStartOffset+len(m.inputs) {
-		relX := msg.X - startX
-		if relX >= (boxW*2)/3 {
-			m.clearModalSecrets()
-			m.modal = modalNone
-			m.modalErr = ""
-			return m, nil
+		if x >= lipgloss.Width(ok)+2 && x < lipgloss.Width(ok)+2+lipgloss.Width(cancel) {
+			return m.updateModal(tea.KeyMsg{Type: tea.KeyEsc})
 		}
-		return m.submitModal()
 	}
 	return m, nil
 }
@@ -236,6 +225,7 @@ func (m model) handleFooterMouse(x int) (tea.Model, tea.Cmd) {
 	case x >= 23 && x < 31:
 		return m.switchView(m.activeView)
 	case x >= 31 && x < 39:
+		m.readerOffset = 0
 		m.showHelp = true
 		return m, nil
 	case x >= 39 && x < 50:
@@ -279,6 +269,7 @@ func (m model) handleDashboardMouse(x, y, bx, by, cw int) (tea.Model, tea.Cmd) {
 		if relX < 22 {
 			return m.updateMainKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'c'}})
 		}
+		m.readerOffset = 0
 		m.showHelp = true
 		return m, nil
 	}
@@ -475,7 +466,7 @@ func (m model) handleTabBarMouse(x, y, bx, by int, title string, items []struct{
 
 func (m model) handleReportsMouse(x, y, bx, by int) (tea.Model, tea.Cmd) {
 	items := []struct{ key, name string }{
-		{"s", "综合"}, {"d", "配额"}, {"u", "资源"}, {"a", "审计"}, {"j", "作业"},
+		{"s", "综合"}, {"d", "配额"}, {"u", "资源"}, {"a", "审计"}, {"j", "作业"}, {"i", "ulimit"},
 	}
 	if y != by+1 {
 		return m, nil

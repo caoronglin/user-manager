@@ -41,7 +41,7 @@ _smb_require_priv_pdbedit() {
 }
 
 _smb_valid_username() {
-    [[ "$1" =~ ^[a-z_][a-z0-9_.-]*$ ]]
+    [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9_.-]*$ ]]
 }
 
 _smb_password_stdin() {
@@ -51,6 +51,14 @@ _smb_password_stdin() {
 
 # Set SMB password using fallback: try existing user first, then add new
 smb_set_password() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk password.smb account "${1:-}" unknown _risk_impl_smb_set_password "$@"
+    else
+        _risk_impl_smb_set_password "$@"
+    fi
+}
+
+_risk_impl_smb_set_password() {
     local username="${1:-}"
     local password="${2:-}"
 

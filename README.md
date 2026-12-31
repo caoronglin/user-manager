@@ -103,3 +103,30 @@ bash scripts/check_sensitive_files.sh .
 - SSH 主机与 GPU 只读探测：[`docs/REMOTE_HOSTS.md`](docs/REMOTE_HOSTS.md)
 - Ubuntu 26.04 ext4/tmpfs 配额与 PAM limits 说明：[`docs/UBUNTU26_QUOTA_RESOURCE.md`](docs/UBUNTU26_QUOTA_RESOURCE.md)
 - PR 模板与提交流程：[`.github/PULL_REQUEST_TEMPLATE.md`](.github/PULL_REQUEST_TEMPLATE.md)
+
+
+### HPC 普通用户操作
+
+- `bash run.sh ssh jails` 查看 Fail2ban 的实际 jail 和封禁 IP；无 socket 访问许可时明确报告不可见，不尝试 sudo。
+- `bash run.sh resource --ulimit-current` 查看当前会话资源限制；`bash run.sh resource --ulimit-plan nofile 4096 4096` 生成本会话或作业内的安全配置预览，不会修改 PAM、其他用户或提交作业。
+- `bash run.sh ops backup-preview /实际/备份目录 7 3` 预览保留期外的候选快照，列出预计占用，不删除。保留最近至少 3 份，同时保留 7 天内的快照；共享硬链接使实际释放量可能更小。已有定时任务不会自动升级，须管理员检查其脚本、目标路径和策略。
+- TUI 新建/改密码：保留原始空格与大小写，Ctrl+G 生成 128-bit 随机密码，Ctrl+E 显示/隐藏。手动密码不做强制长度或字符类别检查，非空且符合系统密码传输约束，仍遵循系统 PAM 本身的策略。
+- Conda 的 conda-forge / bioconda 配置使用同一镜像基址并启用严格优先级。用户可通过 `USER_MANAGER_CONDA_MIRROR` 配置经验证的 HTTPS 镜像。西湖大学在 [Bioconductor 官方列表](https://bioconductor.org/about/mirrors/) 有注册地址 `https://mirrors.westlake.edu.cn/bioconductor`（R 可用 `options(BioC_mirror="https://mirrors.westlake.edu.cn/bioconductor")` 选择）；它不是 Bioconda 镜像。尚未证实该站点的 Conda channels 可访问，不强行替换可用的 Conda 站点。
+
+### SSH 终端收尾：导航、输入和恢复
+
+运行 `bash run.sh --tui`。按 **Ctrl+K** 输入中文页面名或 `backup`、`fail2ban` 等关键词，↑↓ 选择，Enter 只打开页面；数字键及 Tab 仍可用。按 **?** 看快捷键，↑↓ 或 PgUp/PgDn 翻页，Esc 返回。宽度不足 46 列或高度不足 19 行时，会暂停交互并保留原页面；放大即可恢复。
+
+密码框默认遮蔽，Ctrl+G 生成，Ctrl+E 临时显示。表单 Enter 先到下一项，只有最后一项才确认。概览或 SSH 页面修改 SSH 策略前必须键入 **APPLY**。这不会赋予额外权限，也不会自动操作其他 HPC 节点。
+
+自动清理预览只统计与实际自动清理相同的快照类型。未指定恢复点时按修改时间从可恢复类型中选择，恢复前副本不属于自动清理范围。实际恢复与清理仍需操作员核对和授权。
+
+Miniforge 安装只接受尚不存在的目录，不覆盖已有环境。请另选新路径安装并验证；失败时保留现场，不自动删除部分文件。
+
+
+### 高危操作审计（SSH/HPC）
+按 TUI **7 审计 / x 高危**，按 **v** 切换结果（失败、拒绝、取消、部分成功等）；CLI：`bash run.sh ops high-risk-audit 80 backup FAILED`（类别/结果可为 `all`）。
+日志仅覆盖 User Manager 发起的操作及新版受管清理脚本，并非系统全局审计；普通用户只能查看自己的账户记录。
+日志以 JSON Lines 记录实际登录/有效 UID、UTC 时间、主机、类别、类型化目标、确认状态、结果及关联事件 ID，不记录口令、命令原文、自由文本理由或令牌。sudo 上下文仅作提示，非独立可信身份凭据。
+普通用户默认路径 ~/.local/state/user-manager/audit/high_risk_audit.log；root 默认 /var/log/user-manager/high-risk/high_risk_audit.log。目录须 0700，文件 0600；配置 HIGH_RISK_AUDIT_DIR 可选专用安全绝对路径。无 Python 3、日志目录不安全、锁或写入失败时，受审计的危险操作不执行；如结果写入失败，需人工核实，不应盲目重试。
+自动轮转 5 MiB，最多五个历史文件，写入时清理超过 90 天的历史。普通用户可删除自己的文件，不能替代 root 管理的防篡改独立审计。既有定时脚本须由管理员重新配置并部署到可信 root 所有、无组/其他人写权限的路径后才会采用新版审计清理；不自动改动现有 cron。

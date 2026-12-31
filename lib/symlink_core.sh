@@ -229,6 +229,14 @@ list_user_symlinks() {
 #  4. 删除用户符号链接
 # ============================================================
 delete_user_symlink() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk path.link.remove account "${1:-}" unknown _risk_impl_delete_user_symlink "$@"
+    else
+        _risk_impl_delete_user_symlink "$@"
+    fi
+}
+
+_risk_impl_delete_user_symlink() {
     local username="$1"
     local link_name="$2"
 

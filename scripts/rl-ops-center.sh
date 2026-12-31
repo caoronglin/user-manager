@@ -33,9 +33,9 @@ GPU 管理与预设调度:
   timers-install <profile>        安装并启用定时任务 (weekly-report|account-health-check|backup-nightly|quota-audit)
   timers-remove <unit>            卸载指定定时任务
   backup-policy                   查看备份保留与压缩策略、定时备份计划
-  backup-cleanup [用户] [保留份数] 按保留策略清理过期备份 (默认保留 5 份)
+  backup-cleanup [用户] [保留份数] 预览过期备份（默认不删除）\n  backup-preview <绝对路径> [保留天数] [保留份数] 离线查看指定备份目录
   network-summary                 查看网络接口、Netplan 配置与防火墙状态摘要
-  high-risk-audit [条数]          查看高危敏感操作审计记录 (默认最近 50 条)
+  high-risk-audit [条数] [类别|all] [结果|all]          查看高危敏感操作审计记录 (默认最近 50 条)
   hosts-summary                   查看多主机清单与状态摘要
   -h, --help                      显示此帮助
 EOF
@@ -283,21 +283,15 @@ timers-list)
     ;;
 timers-install)
     profile="${1:-}"
-    systemd_timer_install_profile "$profile"
-    if declare -F audit_record_high_risk >/dev/null 2>&1; then
-        audit_record_high_risk "timer.install" "$profile" "systemd timer profile installed" || true
-    fi
+    systemd_timer_install_profile "$profile" || exit $?
     ;;
 timers-remove)
     unit="${1:-}"
-    systemd_timer_remove "$unit"
-    if declare -F audit_record_high_risk >/dev/null 2>&1; then
-        audit_record_high_risk "timer.remove" "$unit" "systemd timer removed" || true
-    fi
+    systemd_timer_remove "$unit" || exit $?
     ;;
 backup-policy)
     echo "=== 备份策略与压缩配置 ==="
-    printf '备份根目录:     %s\n' "${BACKUP_BASE:-/var/backups/user-manager}"
+    printf '备份根目录:     %s\n' "${BACKUP_BASE:-${BACKUP_ROOT}}"
     printf '默认压缩格式:   %s (支持: zstd / squashfs / cram)\n' "${BACKUP_FORMAT:-zstd}"
     printf 'Zstd 压缩级别:  %s (安全范围: 1-19)\n' "${BACKUP_COMPRESS_LEVEL:-3}"
     printf '保留份数上限:   %s 份/用户\n' "${BACKUP_MAX_KEEP:-5}"
@@ -309,45 +303,32 @@ backup-policy)
         show_backup_schedules 2>/dev/null || echo "(暂无定时备份计划)"
     fi
     ;;
+backup-preview)
+    [[ $# -ge 1 && $# -le 3 && "$1" == /* ]] || exit 2
+    backup_retention_preview "$1" "${2:-${BACKUP_RETENTION_DAYS:-7}}" "${3:-${BACKUP_MIN_KEEP:-3}}" || exit $?
+    ;;
 backup-cleanup)
     target_user="${1:-}"
-    keep_count="${2:-${BACKUP_MAX_KEEP:-5}}"
-    if [[ ! "$keep_count" =~ ^[0-9]+$ ]] || ((keep_count < 1 || keep_count > 365)); then
-        echo "错误: 保留份数必须为 1-365 的正整数" >&2
-        exit 1
-    fi
+    keep_count="${2:-${BACKUP_MIN_KEEP:-3}}"
+    [[ $# -le 2 ]] || exit 2
     if [[ -n "$target_user" ]] && ! rl_cli_valid_username "$target_user"; then
-        echo "错误: 非法用户名: $target_user" >&2
-        exit 1
+        echo "错误: 非法用户名" >&2
+        exit 2
     fi
-    base_dir="${BACKUP_BASE:-/var/backups/user-manager}"
-    if [[ ! -d "$base_dir" ]]; then
-        echo "备份目录不存在，无需清理: $base_dir"
+    base_dir="${BACKUP_BASE:-${BACKUP_ROOT}}"
+    [[ -d "$base_dir" ]] || {
+        echo "备份目录不存在: $base_dir"
         exit 0
-    fi
-    removed=0
-    _cleanup_one_dir() {
-        local u_dir="$1" i
-        [[ -d "$u_dir" && ! -L "$u_dir" ]] || return 0
-        mapfile -t archives < <(find "$u_dir" -maxdepth 1 -type f \( -name '*.tar.zst' -o -name '*.sqsh' -o -name '*.tar.gz' \) -printf '%T@ %p\n' 2>/dev/null | sort -rn | awk '{$1=""; sub(/^ /,""); print}')
-        if ((${#archives[@]} > keep_count)); then
-            for ((i = keep_count; i < ${#archives[@]}; i++)); do
-                rm -f -- "${archives[$i]}" "${archives[$i]}.sha256"
-                ((removed += 1))
-            done
-        fi
     }
     if [[ -n "$target_user" ]]; then
-        _cleanup_one_dir "$base_dir/$target_user"
+        backup_retention_preview "$base_dir/$target_user" "${BACKUP_RETENTION_DAYS:-7}" "$keep_count"
     else
         for u_dir in "$base_dir"/*; do
-            _cleanup_one_dir "$u_dir"
+            [[ -d "$u_dir" && ! -L "$u_dir" ]] || continue
+            [[ "$(basename "$u_dir")" != batch_* && "$(basename "$u_dir")" != manual ]] || continue
+            backup_retention_preview "$u_dir" "${BACKUP_RETENTION_DAYS:-7}" "$keep_count" || exit $?
         done
     fi
-    if declare -F audit_record_high_risk >/dev/null 2>&1 && ((removed > 0)); then
-        audit_record_high_risk "backup.purge" "${target_user:-all}" "keep=${keep_count} removed=${removed}" || true
-    fi
-    printf '备份保留策略清理完成: 保留最近 %s 份，共清理 %s 个过期归档\n' "$keep_count" "$removed"
     ;;
 network-summary)
     echo "=== 网络接口与路由摘要 ==="
@@ -374,11 +355,21 @@ network-summary)
 high-risk-audit)
     limit="${1:-50}"
     if declare -F audit_query_high_risk >/dev/null 2>&1; then
-        audit_query_high_risk "$limit"
+        audit_query_high_risk "$limit" "${2:-all}" "${3:-all}" || exit $?
     else
         echo "(高危审计模块未加载)"
     fi
     ;;
+audit-cancel)
+    case "${1:-}" in
+    user.delete | user.disable | password.change | quota.set | resource.limit) kind=account ;;
+    ssh.policy) kind=host ;;
+    ssh.unban) kind=ip ;;
+    *) exit 2 ;;
+    esac
+    audit_risk_rejected "$1" "$kind" "${2:-}" CANCELLED cancelled || exit $?
+    ;;
+
 hosts-summary)
     if [[ -x "$rl_project_root/scripts/rl-hosts.sh" ]]; then
         bash "$rl_project_root/scripts/rl-hosts.sh" list 2>/dev/null || echo "(暂无多主机清单配置)"

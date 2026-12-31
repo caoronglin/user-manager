@@ -30,6 +30,15 @@ generate_backup_checksum() {
     username=$(basename "$(dirname "$backup_path")")
     cs_root="$(_backup_verify_checksum_dir)"
     checksum_dir="$cs_root/$username"
+    if [[ -d "$backup_path" ]]; then
+        # Manifest metadata must not become an input to its own checksum.
+        local source_path metadata_path
+        source_path=$(realpath -e -- "$backup_path") && metadata_path=$(realpath -m -- "$checksum_dir") || return 1
+        if [[ "$metadata_path" == "$source_path" || "$metadata_path" == "${source_path%/}/"* ]]; then
+            msg_err "校验清单目录必须位于备份点以外"
+            return 1
+        fi
+    fi
     mkdir -p "$checksum_dir" || return 1
     checksum_file="${checksum_dir}/${backup_id}${CHECKSUM_SUFFIX}"
     temp_file=$(mktemp "${checksum_dir}/.checksum.XXXXXXXX") || return 1
@@ -47,14 +56,14 @@ generate_backup_checksum() {
     else
         if ! (
             cd "$backup_path" || exit 1
-            find . -type f ! -name "*${CHECKSUM_SUFFIX}" -exec sha256sum {} +
+            find . -type f -exec sha256sum -- {} +
         ) >"$temp_file"; then
             rm -f "$temp_file"
             msg_err "生成校验文件失败"
             return 1
         fi
     fi
-    file_count=$(grep -Ec '^[[:xdigit:]]{64} [ *]' "$temp_file" || true)
+    file_count=$(LC_ALL=C grep -Ec '^\\?[[:xdigit:]]{64} [ *]' "$temp_file" || true)
     if ((file_count == 0)); then
         rm -f "$temp_file"
         msg_err "备份中没有可校验的常规文件"
@@ -113,18 +122,22 @@ verify_backup_integrity() {
         msg_err "缺少完整校验文件: $checksum_file"
         return 1
     }
-    file_count=$(grep -Ec '^[[:xdigit:]]{64} [ *]' "$checksum_file" || true)
+    file_count=$(LC_ALL=C grep -Ec '^\\?[[:xdigit:]]{64} [ *]' "$checksum_file" || true)
     ((file_count > 0)) || {
         msg_err "校验文件没有有效记录"
         return 1
     }
+    # Ubuntu 可同时安装 uutils 和 GNU；优先发行版 GNU 校验器以兼容
+    # 老版本 uutils 生成但自身无法读回的反斜杠/换行文件名记录。
+    local verifier=sha256sum
+    [[ ! -x /usr/bin/gnusha256sum ]] || verifier=/usr/bin/gnusha256sum
     msg_step "正在验证备份完整性..."
     check_root="$backup_path"
     [[ -f "$backup_path" ]] && check_root="$(dirname "$backup_path")"
     if ! (
         cd "$check_root" || exit 1
-        sha256sum -c --status "$checksum_file"
-    ); then
+        "$verifier" --check --strict --status -
+    ) <"$checksum_file"; then
         msg_err "备份完整性验证失败"
         return 1
     fi
@@ -162,9 +175,9 @@ quick_verify_backup() {
     msg_step "快速抽样验证 (样本: $sample_size)..."
 
     local files=()
-    while IFS= read -r f; do
+    while IFS= read -r -d '' f; do
         files+=("$f")
-    done < <(find "$backup_path" -type f ! -name "*${CHECKSUM_SUFFIX}" 2>/dev/null | shuf | head -n "$sample_size")
+    done < <(find "$backup_path" -type f -print0 2>/dev/null | shuf -z -n "$sample_size")
 
     local checked=0 passed=0
 
@@ -201,10 +214,10 @@ verify_before_restore() {
     fi
 
     if [[ -d "$backup_path" ]]; then
-        local file_count
-        file_count=$(find "$backup_path" -type f ! -name "*${CHECKSUM_SUFFIX}" 2>/dev/null | wc -l)
-        if ((file_count == 0)); then
-            msg_err "备份目录为空"
+        # 只检查是否存在首个常规文件，无需在完整校验前再遍历整个目录。
+        local first_file
+        if ! first_file=$(find "$backup_path" -type f -printf x -quit) || [[ -z "$first_file" ]]; then
+            msg_err "备份目录为空或无法读取"
             return 1
         fi
     elif [[ ! -s "$backup_path" ]]; then

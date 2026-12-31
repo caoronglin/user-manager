@@ -254,7 +254,7 @@ GPUEOF
 
 gpu_validate_preset_args() {
     local username="${1:-}" preset="${2:-}" gpu_ids="${3:-}"
-    if [[ -z "$username" || ! "$username" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+    if [[ -z "$username" || ! "$username" =~ ^[A-Za-z_][A-Za-z0-9_-]{0,30}$ ]]; then
         echo "错误: 非法用户名: $username" >&2
         return 1
     fi
@@ -273,6 +273,14 @@ gpu_validate_preset_args() {
 }
 
 gpu_apply_user_preset() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk gpu.policy account "${1:-}" unknown _risk_impl_gpu_apply_user_preset "$@"
+    else
+        _risk_impl_gpu_apply_user_preset "$@"
+    fi
+}
+
+_risk_impl_gpu_apply_user_preset() {
     local username="${1:-}" preset="${2:-}" gpu_ids="${3:-}"
     gpu_validate_preset_args "$username" "$preset" "$gpu_ids" || return 1
 
@@ -312,14 +320,15 @@ gpu_apply_user_preset() {
     fi
 
     local content
-    content=$(cat <<POLICYEOF
+    content=$(
+        cat <<POLICYEOF
 # Managed by user-manager gpu_core.sh
 GPU_POLICY_USER=${username}
 GPU_POLICY_PRESET=${preset}
 GPU_POLICY_DESC=${desc}
 GPU_POLICY_UPDATED=$(date '+%Y-%m-%d %H:%M:%S')
 POLICYEOF
-)
+    )
     if [[ "$preset" == "shared" ]]; then
         content+=$'\nunset CUDA_VISIBLE_DEVICES'
     else
@@ -332,7 +341,10 @@ POLICYEOF
     printf '%s\n' "$content" >"$tmp_file"
     if ! mv -f "$tmp_file" "$policy_file" 2>/dev/null; then
         if declare -F run_privileged >/dev/null 2>&1; then
-            run_privileged tee "$policy_file" <"$tmp_file" >/dev/null || { rm -f "$tmp_file"; return 1; }
+            run_privileged tee "$policy_file" <"$tmp_file" >/dev/null || {
+                rm -f "$tmp_file"
+                return 1
+            }
             rm -f "$tmp_file"
         else
             rm -f "$tmp_file"
@@ -340,16 +352,13 @@ POLICYEOF
         fi
     fi
 
-    if declare -F audit_record_high_risk >/dev/null 2>&1; then
-        audit_record_high_risk "gpu.policy" "$username" "preset=${preset} cuda=${cuda_val:-none}" || true
-    fi
     printf '已为用户 %s 应用 GPU 预设策略: %s (%s)
 ' "$username" "$preset" "$desc"
 }
 
 gpu_get_user_policy() {
     local username="${1:-}"
-    if [[ -z "$username" || ! "$username" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+    if [[ -z "$username" || ! "$username" =~ ^[A-Za-z_][A-Za-z0-9_-]{0,30}$ ]]; then
         echo "错误: 非法用户名: $username" >&2
         return 1
     fi

@@ -115,84 +115,11 @@ generate_password_pool() {
 # 从密码池中获取一个随机且未使用过的密码
 # 自动生成新池（如果不存在），追踪已用密码避免重复
 get_random_password() {
-    local pool_dir="${PASSWORD_POOL_DIR}"
-    mkdir -p "$pool_dir"
-
-    # 原子消费：对整个密码池目录加排他锁，避免并发取到同一密码。
-    local pool_lock="$pool_dir/.password_pool.lock"
-    if command -v flock >/dev/null 2>&1; then
-        exec 9>>"$pool_lock" || return 1
-        flock -x 9 || {
-            exec 9>&-
-            return 1
-        }
-        trap 'flock -u 9 2>/dev/null; exec 9>&- 2>/dev/null' RETURN
-    fi
-
-    # 查找最新的密码池文件
-    local pool_file
-    pool_file=$(ls -t "$pool_dir"/password_pool_*.txt 2>/dev/null | head -1)
-
-    # 如果没有密码池或最新池为空，生成新池
-    if [[ -z "$pool_file" ]] || [[ ! -f "$pool_file" ]] || [[ $(wc -l <"$pool_file" 2>/dev/null) -lt 1 ]]; then
-        pool_file=$(generate_password_pool 2>/dev/null | tail -n 1) || return 1
-        [[ -f "$pool_file" ]] || return 1
-    fi
-
-    local used_file="${pool_file%.txt}.used"
-    touch "$used_file" 2>/dev/null || true
-
-    local total_passwords
-    total_passwords=$(wc -l <"$pool_file")
-
-    # 获取已使用的密码数量
-    local used_count
-    used_count=$(wc -l <"$used_file" 2>/dev/null || echo 0)
-
-    # 如果所有密码都已使用，生成新池
-    if ((used_count >= total_passwords)); then
-        msg_warn "当前密码池已耗尽，生成新密码池..." >&2
-        pool_file=$(generate_password_pool 2>/dev/null | tail -n 1) || return 1
-        [[ -f "$pool_file" ]] || return 1
-        used_file="${pool_file%.txt}.used"
-        touch "$used_file" 2>/dev/null || true
-        total_passwords=$(wc -l <"$pool_file")
-    fi
-
-    # 在未使用的密码中随机选取
-    local selected_password=""
-    local max_attempts=200
-    local attempt=0
-
-    while [[ -z "$selected_password" ]] && ((attempt < max_attempts)); do
-        local random_line
-        random_line=$(shuf -i 1-"$total_passwords" -n 1)
-        local candidate
-        candidate=$(sed -n "${random_line}p" "$pool_file" 2>/dev/null)
-
-        if [[ -n "$candidate" ]]; then
-            # 检查是否已被使用
-            if ! grep -qxF "$candidate" "$used_file" 2>/dev/null; then
-                selected_password="$candidate"
-                echo "$candidate" >>"$used_file"
-            fi
-        fi
-        ((attempt++))
-    done
-
-    if [[ -z "$selected_password" ]]; then
-        msg_err "无法获取未使用的密码，自动生成新密码池..." >&2
-        pool_file=$(generate_password_pool 2>/dev/null | tail -n 1) || return 1
-        [[ -f "$pool_file" ]] || return 1
-        used_file="${pool_file%.txt}.used"
-        touch "$used_file" 2>/dev/null || true
-        total_passwords=$(wc -l <"$pool_file")
-        random_line=$(shuf -i 1-"$total_passwords" -n 1)
-        selected_password=$(sed -n "${random_line}p" "$pool_file")
-        echo "$selected_password" >>"$used_file"
-    fi
-
-    echo "$selected_password"
+    # CSPRNG; never write a generated credential to a pool or log.
+    local token
+    token=$(openssl rand -hex 16) || return 1
+    [[ "$token" =~ ^[0-9a-f]{32}$ ]] || return 1
+    printf 'Aa!%s\n' "$token"
 }
 
 # 清理旧的密码池文件，只保留最近 N 个
@@ -442,6 +369,15 @@ create_user() {
         return 1
     }
 
+    if ! validate_username "$username" || [[ "${username,,}" == root ]]; then
+        msg_err "用户名无效或为保留账户"
+        return 1
+    fi
+    if [[ "$password" == *$'\n'* || "$password" == *$'\r'* ]]; then
+        msg_err "密码不支持换行"
+        return 1
+    fi
+
     # 路径安全验证
     if declare -f validate_path_safety &>/dev/null; then
         validate_path_safety "$home" || {
@@ -669,6 +605,14 @@ get_admin_group() {
 }
 
 grant_user_admin_permission() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk permission.grant account "${1:-}" unknown _risk_impl_grant_user_admin_permission "$@"
+    else
+        _risk_impl_grant_user_admin_permission "$@"
+    fi
+}
+
+_risk_impl_grant_user_admin_permission() {
     local username="${1:-}" admin_group
     require_user "$username" || return 1
     [[ "$username" != "root" ]] || {
@@ -683,6 +627,14 @@ grant_user_admin_permission() {
 }
 
 revoke_user_admin_permission() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk permission.revoke account "${1:-}" unknown _risk_impl_revoke_user_admin_permission "$@"
+    else
+        _risk_impl_revoke_user_admin_permission "$@"
+    fi
+}
+
+_risk_impl_revoke_user_admin_permission() {
     local username="${1:-}" group_name revoked=0
     require_user "$username" || return 1
     [[ "$username" != "root" ]] || {
@@ -770,6 +722,14 @@ show_user_permissions() {
 
 # 删除用户
 delete_user() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk user.delete account "${1:-}" "${UM_RISK_CONFIRMATION:-unknown}" _risk_impl_delete_user "$@"
+    else
+        _risk_impl_delete_user "$@"
+    fi
+}
+
+_risk_impl_delete_user() {
     local username="$1"
 
     # 参数验证
@@ -971,6 +931,14 @@ _um_send_account_state_notice() {
 }
 
 disable_user_account() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk user.disable account "${1:-}" unknown _risk_impl_disable_user_account "$@"
+    else
+        _risk_impl_disable_user_account "$@"
+    fi
+}
+
+_risk_impl_disable_user_account() {
     local username="$1"
     local reason="${2:-无}"
     local expiry_date="${3:-permanent}"
@@ -1037,6 +1005,14 @@ disable_user_account() {
 }
 
 enable_user_account() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk user.enable account "${1:-}" unknown _risk_impl_enable_user_account "$@"
+    else
+        _risk_impl_enable_user_account "$@"
+    fi
+}
+
+_risk_impl_enable_user_account() {
     local username="$1"
     [[ -n "$username" ]] || {
         msg_err "用户名不能为空"
@@ -1279,6 +1255,14 @@ collect_all_job_stats() {
 #   0 on success, 1 on failure
 # ============================================================
 configure_password_rotation() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk timer.password.install unit "password_rotate" unknown _risk_impl_configure_password_rotation "$@"
+    else
+        _risk_impl_configure_password_rotation "$@"
+    fi
+}
+
+_risk_impl_configure_password_rotation() {
     local interval_days="${1:-$PASSWORD_ROTATE_INTERVAL_DAYS}"
 
     # 参数验证
@@ -1415,8 +1399,7 @@ GENEOF
     local cron_line="0 3 */${interval_days} * * $script_path"
 
     # 移除旧任务
-    rewrite_root_crontab_without_literal "$script_path" >/dev/null 2>&1 || true
-    if append_root_crontab_line "$cron_line"; then
+    if set_root_crontab_script_line "$script_path" "$cron_line"; then
         echo ""
         msg_ok "定时密码轮换已配置"
         draw_info_card "执行频率:" "每 ${interval_days} 天，凌晨 3:00"
@@ -1432,16 +1415,30 @@ GENEOF
 
 # 移除定时密码轮换
 remove_password_rotation() {
+    if declare -F audit_run_risk >/dev/null; then
+        audit_run_risk timer.password.remove unit "password_rotate" unknown _risk_impl_remove_password_rotation "$@"
+    else
+        _risk_impl_remove_password_rotation "$@"
+    fi
+}
+
+_risk_impl_remove_password_rotation() {
     local script_path="/usr/local/bin/password_rotate.sh"
 
     draw_header "移除定时密码轮换"
 
     # 从 crontab 移除
-    rewrite_root_crontab_without_literal "$script_path" >/dev/null 2>&1 || true
+    if ! rewrite_root_crontab_without_literal "$script_path"; then
+        msg_err "无法更新管理员定时任务；未删除对应脚本"
+        return 1
+    fi
 
     # 删除脚本
     if [[ -f "$script_path" ]]; then
-        priv_rm -f "$script_path"
+        priv_rm -f "$script_path" || {
+            msg_err "定时条目已移除，但未能移除脚本"
+            return 1
+        }
         msg_ok "已删除轮换脚本"
     fi
 
