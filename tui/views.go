@@ -200,7 +200,7 @@ func (m model) renderBackupView(w, h int) string {
 		keyHintStyle.Render("f") + " 切换格式   " +
 		keyHintStyle.Render("b") + " 立即备份   " +
 		keyHintStyle.Render("v") + " SHA256校验   " +
-		keyHintStyle.Render("f") + " Fail2ban 详情   " + keyHintStyle.Render("r") + " 刷新")
+		keyHintStyle.Render("r") + " 刷新")
 
 	var left strings.Builder
 	left.WriteString(sectionTitleStyle.Render("已备份用户与定时计划") + "\n")
@@ -240,7 +240,7 @@ func (m model) renderSSHView(w, h int) string {
 		keyHintStyle.Render("p") + " 部署策略   " +
 		keyHintStyle.Render("t") + " 模拟失败   " +
 		keyHintStyle.Render("k") + " 查IP状态   " +
-		keyHintStyle.Render("u") + " 解封IP   " +
+		keyHintStyle.Render("u") + " 解封IP   " + keyHintStyle.Render("f") + " 封禁列表   " +
 		keyHintStyle.Render("r") + " 刷新")
 
 	var left strings.Builder
