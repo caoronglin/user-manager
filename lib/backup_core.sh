@@ -845,19 +845,25 @@ GENEOF
 # Preview retention using actual mtimes, not lexicographic names. The selected
 # entries are only known direct backup children; data/log/partial/symlink ignored.
 backup_retention_preview() {
-    local dir="$1" days="$2" keep="$3" base item row stamp path size count=0 total=0
+    local dir="$1" days="$2" keep="$3" base directory_name row stamp path size count=0 total=0
     days=$(_backup_core_bounded_uint "$days" 36500) || return 2
     keep=$(_backup_core_bounded_uint "$keep" 1000) || return 2
-    [[ -n "$dir" && -d "$dir" && ! -L "$dir" ]] || { printf '无法读取指定的备份目录\n' >&2; return 1; }
+    [[ -n "$dir" && -d "$dir" && ! -L "$dir" ]] || {
+        printf '无法读取指定的备份目录\n' >&2
+        return 1
+    }
     base=$(realpath -e -- "$dir") || return 1
+    directory_name=$(basename "$base")
     [[ "$base" != / && "$base" != /home && "$base" != /mnt ]] || return 2
     printf '备份位置: %s\n保留最近 %s 份且保留 %s 天以内的数据；预览不删除。\n' "$base" "$keep" "$days"
     local -a rows=()
     mapfile -d '' -t rows < <(find "$base" -mindepth 1 -maxdepth 1 \( -type f -o -type d \) \
-        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' -o -name 'pre_restore_*' \) \
+        \( -name 'full_*' -o -name 'inc_*' -o -name 'auto_*' -o -name 'pre_restore_*' -o -name "${directory_name}_*.tar.zst" -o -name "${directory_name}_*.tar.gz" -o -name "${directory_name}_*.tar.xz" -o -name "${directory_name}_*.sqfs" -o -name "${directory_name}_*.sqsh" -o -name "${directory_name}_*.cramfs" \) \
         ! -name '*.sha256' ! -name '*.tmp*' ! -name '*.log' -printf '%T@ %p\0' | sort -z -nr)
     for row in "${rows[@]}"; do
-        stamp="${row%% *}"; path="${row#* }"; count=$((count + 1))
+        stamp="${row%% *}"
+        path="${row#* }"
+        count=$((count + 1))
         if ((count <= keep)); then continue; fi
         # Find -mtime +N retains completed N-day intervals.
         if [[ -z $(find "$path" -maxdepth 0 -mtime "+$days" -printf x) ]]; then continue; fi

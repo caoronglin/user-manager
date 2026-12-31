@@ -40,6 +40,7 @@ out=$(call ops backup-preview "$tmp/backups/Alice" 1 1)
 [[ -f "$tmp/backups/Alice/full_z_old.tar.xz" ]]
 echo 'PASS preview retains newest regardless of naming; no deletion'
 source "$project/lib/user_core.sh"
-p1=$(get_random_password); p2=$(get_random_password)
+p1=$(get_random_password)
+p2=$(get_random_password)
 [[ "$p1" =~ ^Aa![0-9a-f]{32}$ && "$p2" =~ ^Aa![0-9a-f]{32}$ && "$p1" != "$p2" && ! -d "$tmp/password_pools" ]]
 echo 'PASS strong random credential generation without pool'

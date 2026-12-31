@@ -240,7 +240,6 @@ else
     test_fail "3次失败封禁状态机异常: rc1=$rc1 rc2=$rc2 rc3=$rc3 f3='$f3_out' rc_during=$rc_during rc_after=$rc_after"
 fi
 
-
 test_start "安全审计：validate_path_safety 阻止同前缀路径绕过 (/homeevil)"
 if ! validate_path_safety "/homeevil/test" >/dev/null 2>&1 &&
     ! validate_path_safety "/mnt2/data" >/dev/null 2>&1 &&

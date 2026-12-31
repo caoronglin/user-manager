@@ -159,7 +159,7 @@ else
                 [[ "$arg" == "--" || "$arg" == -* ]] && continue
                 norm_arg="$(_priv_norm_path "$arg")"
                 case "$norm_arg" in
-                "/" | "/bin" | "/boot" | "/dev" | "/etc" | "/home" | "/lib" | "/lib64" | "/mnt" | "/opt" | "/proc" | "/root" | "/run" | "/sbin" | "/srv" | "/sys" | "/usr" | "/var" |                 "/etc/passwd" | "/etc/shadow" | "/etc/gshadow" | "/etc/group" | "/etc/sudoers")
+                "/" | "/bin" | "/boot" | "/dev" | "/etc" | "/home" | "/lib" | "/lib64" | "/mnt" | "/opt" | "/proc" | "/root" | "/run" | "/sbin" | "/srv" | "/sys" | "/usr" | "/var" | "/etc/passwd" | "/etc/shadow" | "/etc/gshadow" | "/etc/group" | "/etc/sudoers")
                     msg_err "priv_exec: 拒绝高危删除目标路径: $arg"
                     return 1
                     ;;

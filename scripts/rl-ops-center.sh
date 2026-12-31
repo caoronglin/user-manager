@@ -318,10 +318,14 @@ backup-cleanup)
     keep_count="${2:-${BACKUP_MIN_KEEP:-3}}"
     [[ $# -le 2 ]] || exit 2
     if [[ -n "$target_user" ]] && ! rl_cli_valid_username "$target_user"; then
-        echo "错误: 非法用户名" >&2; exit 2
+        echo "错误: 非法用户名" >&2
+        exit 2
     fi
     base_dir="${BACKUP_BASE:-${BACKUP_ROOT}}"
-    [[ -d "$base_dir" ]] || { echo "备份目录不存在: $base_dir"; exit 0; }
+    [[ -d "$base_dir" ]] || {
+        echo "备份目录不存在: $base_dir"
+        exit 0
+    }
     if [[ -n "$target_user" ]]; then
         backup_retention_preview "$base_dir/$target_user" "${BACKUP_RETENTION_DAYS:-7}" "$keep_count"
     else

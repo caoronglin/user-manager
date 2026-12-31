@@ -41,7 +41,10 @@ as_user() {
         msg_err "as_user: 禁止切换为 root 提权"
         return 1
     fi
-    if ! (LC_ALL=C; [[ "$username" =~ ^[A-Za-z_][A-Za-z0-9_-]{0,30}$ ]]); then
+    if ! (
+        LC_ALL=C
+        [[ "$username" =~ ^[A-Za-z_][A-Za-z0-9_-]{0,30}$ ]]
+    ); then
         msg_err "as_user: 非法用户名: $username"
         return 1
     fi
@@ -152,16 +155,20 @@ resource_session_ulimits() {
 resource_session_ulimit_plan() {
     local resource="${1:-}" soft="${2:-}" hard="${3:-}" flag current
     case "$resource" in
-        core) flag=c ;; data) flag=d ;; fsize) flag=f ;; memlock) flag=l ;;
-        nofile) flag=n ;; nproc) flag=u ;; rss) flag=m ;; stack) flag=s ;; cpu) flag=t ;;
-        *) printf '不支持的资源类型\n' >&2; return 2 ;;
+    core) flag=c ;; data) flag=d ;; fsize) flag=f ;; memlock) flag=l ;;
+    nofile) flag=n ;; nproc) flag=u ;; rss) flag=m ;; stack) flag=s ;; cpu) flag=t ;;
+    *)
+        printf '不支持的资源类型\n' >&2
+        return 2
+        ;;
     esac
     rl_resource_ulimit_valid "$resource" "$soft" && rl_resource_ulimit_valid "$resource" "$hard" || return 2
     local soft_num=-1 hard_num=-1 current_num=-1
     [[ "$soft" == unlimited ]] || soft_num=$((10#$soft))
     [[ "$hard" == unlimited ]] || hard_num=$((10#$hard))
     if ((hard_num >= 0 && (soft_num < 0 || soft_num > hard_num))); then
-        printf '软限制不能超过硬限制\n' >&2; return 2
+        printf '软限制不能超过硬限制\n' >&2
+        return 2
     fi
     current=$(ulimit -H "-$flag") || return 1
     [[ "$current" == unlimited ]] || current_num=$((10#$current))

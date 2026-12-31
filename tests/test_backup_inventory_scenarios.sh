@@ -10,13 +10,22 @@ export USER_MANAGER_DATA_BASE="$sandbox/data" USER_MANAGER_BACKUP_ROOT="$sandbox
 export USER_MANAGER_DATA_DIR="$sandbox/state" USER_MANAGER_LOG_DIR="$sandbox/logs" SUDO_NONINTERACTIVE=1
 mkdir -p backups/Alice/full_01
 source "$project/lib/backup_verify.sh"
-msg_step() { :; }; msg_ok() { :; }; msg_err() { :; }; msg_warn() { :; }
+msg_step() { :; }
+msg_ok() { :; }
+msg_err() { :; }
+msg_warn() { :; }
 CHECKSUM_DIR=.checksums
 target=backups/Alice/full_01
-pass=0; fail=0
+pass=0
+fail=0
 check() {
-    if "$@"; then printf 'PASS %s\n' "$1"; pass=$((pass+1))
-    else printf 'FAIL %s\n' "$1"; fail=$((fail+1)); fi
+    if "$@"; then
+        printf 'PASS %s\n' "$1"
+        pass=$((pass + 1))
+    else
+        printf 'FAIL %s\n' "$1"
+        fail=$((fail + 1))
+    fi
 }
 
 relative_manifest() {
@@ -128,8 +137,8 @@ inventory_compatibility() {
     local all enabled by_group
     all=$(hosts list) && enabled=$(hosts list all) && by_group=$(hosts list group:gpu) &&
         [[ $(printf '%s\n' "$all" | ids) == $'local\nalpha\nbeta\npaused\ngamma' &&
-            $(printf '%s\n' "$enabled" | ids) == $'local\nalpha\nbeta\ngamma' &&
-            $(printf '%s\n' "$by_group" | ids) == $'alpha\nbeta' ]]
+        $(printf '%s\n' "$enabled" | ids) == $'local\nalpha\nbeta\ngamma' &&
+        $(printf '%s\n' "$by_group" | ids) == $'alpha\nbeta' ]]
 }
 check inventory_compatibility
 invalid_or_over_limit() {

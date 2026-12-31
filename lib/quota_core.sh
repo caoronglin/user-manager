@@ -176,7 +176,7 @@ get_user_quota_info() {
             return 1
         elif [[ "$repquota_output" == *"***"* ]] && {
             [[ "$repquota_output" == *"Block limits"* && "$repquota_output" == *"File limits"* ]] ||
-            [[ "$repquota_output" == *"块限制"* && "$repquota_output" == *"文件限制"* ]]
+                [[ "$repquota_output" == *"块限制"* && "$repquota_output" == *"文件限制"* ]]
         }; then
             # 确实成功收到目标挂载点的完整报告，但没有用户记录。
             used_kb=0
@@ -347,7 +347,8 @@ show_disk_overview() {
         [[ -n "$_fs_mp" && "$_seen_mps" != *"|${_fs_mp}|"* ]] || continue
         case "$_fs_type" in
         tmpfs | devtmpfs | squashfs | overlay | proc | sysfs | cgroup* | efivarfs | fuse.portal | devpts | mqueue | hugetlbfs | securityfs | debugfs | tracefs | pstore | binfmt_misc | configfs | autofs)
-            continue ;;
+            continue
+            ;;
         esac
         case "$_fs_mp" in
         /boot* | /proc* | /sys* | /dev* | /run* | /snap/*) continue ;;
@@ -475,7 +476,7 @@ quota_mount_health() {
             status="readable"
         elif [[ "$output" == *"***"* ]] && {
             [[ "$output" == *"Block limits"* && "$output" == *"File limits"* ]] ||
-            [[ "$output" == *"块限制"* && "$output" == *"文件限制"* ]]
+                [[ "$output" == *"块限制"* && "$output" == *"文件限制"* ]]
         }; then
             # 非零退出码可能来自无关 tmpfs 警告，但不忽略它。
             status="readable-with-warning"
@@ -576,7 +577,7 @@ get_user_dual_usage() {
     fi
 
     printf '%s:%s:%s:%s:%s:%s
-'         "$quota_used" "$quota_limit" "$actual_bytes" "$foreign_bytes"         "${home_dir:-unknown}" "${mp:-unknown}"
+' "$quota_used" "$quota_limit" "$actual_bytes" "$foreign_bytes" "${home_dir:-unknown}" "${mp:-unknown}"
     return 0
 }
 
@@ -601,7 +602,8 @@ get_storage_overview_tsv() {
         [[ -n "$_fs_mp" && "$_seen_mps" != *"|${_fs_mp}|"* ]] || continue
         case "$_fs_type" in
         tmpfs | devtmpfs | squashfs | overlay | proc | sysfs | cgroup* | efivarfs | fuse.portal | devpts | mqueue | hugetlbfs | securityfs | debugfs | tracefs | pstore | binfmt_misc | configfs | autofs)
-            continue ;;
+            continue
+            ;;
         esac
         case "$_fs_mp" in
         /boot* | /proc* | /sys* | /dev* | /run* | /snap/* | /etc/*) continue ;;
@@ -638,6 +640,6 @@ get_storage_overview_tsv() {
             qstate="system"
         fi
         printf '%s	%s	mounted	%s	%s	%s	%s	%s
-'             "$label" "$mp" "${total:-0}" "${used:-0}" "${avail:-0}" "${pct:-0}" "$qstate"
+' "$label" "$mp" "${total:-0}" "${used:-0}" "${avail:-0}" "${pct:-0}" "$qstate"
     done
 }

@@ -312,14 +312,15 @@ gpu_apply_user_preset() {
     fi
 
     local content
-    content=$(cat <<POLICYEOF
+    content=$(
+        cat <<POLICYEOF
 # Managed by user-manager gpu_core.sh
 GPU_POLICY_USER=${username}
 GPU_POLICY_PRESET=${preset}
 GPU_POLICY_DESC=${desc}
 GPU_POLICY_UPDATED=$(date '+%Y-%m-%d %H:%M:%S')
 POLICYEOF
-)
+    )
     if [[ "$preset" == "shared" ]]; then
         content+=$'\nunset CUDA_VISIBLE_DEVICES'
     else
@@ -332,7 +333,10 @@ POLICYEOF
     printf '%s\n' "$content" >"$tmp_file"
     if ! mv -f "$tmp_file" "$policy_file" 2>/dev/null; then
         if declare -F run_privileged >/dev/null 2>&1; then
-            run_privileged tee "$policy_file" <"$tmp_file" >/dev/null || { rm -f "$tmp_file"; return 1; }
+            run_privileged tee "$policy_file" <"$tmp_file" >/dev/null || {
+                rm -f "$tmp_file"
+                return 1
+            }
             rm -f "$tmp_file"
         else
             rm -f "$tmp_file"

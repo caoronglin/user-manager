@@ -141,7 +141,6 @@ else
     test_fail "报告邮件未走统一邮件后端，或仍调用 sendmail"
 fi
 
-
 test_start "rl-report.sh: TUI 原生报告输出纯文本 Markdown 且拒绝导出独立 HTML"
 rl_rep_tmp="$(mktemp -d)"
 rl_rep_md="$rl_rep_tmp/ops.md"

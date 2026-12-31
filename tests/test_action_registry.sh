@@ -323,7 +323,10 @@ fi
 
 test_start "resource CLI: 真实存在的用户仍正常分发并传入解析出的 UID"
 rl_dispatch_log=""
-remove_resource_limits() { rl_dispatch_log="remove:$1"; return 0; }
+remove_resource_limits() {
+    rl_dispatch_log="remove:$1"
+    return 0
+}
 if rl_action_users_resource_cli --remove root >/dev/null 2>&1 &&
     [[ "$rl_dispatch_log" == "remove:0" ]]; then
     test_pass
