@@ -7,6 +7,7 @@ sandbox=$(mktemp -d)
 trap 'rm -rf -- "$sandbox"' EXIT
 cd "$sandbox"
 export USER_MANAGER_DATA_BASE="$sandbox/data" USER_MANAGER_BACKUP_ROOT="$sandbox/backups"
+export USER_MANAGER_DATA_DIR="$sandbox/state" USER_MANAGER_LOG_DIR="$sandbox/logs" SUDO_NONINTERACTIVE=1
 mkdir -p backups/Alice/full_01
 source "$project/lib/backup_verify.sh"
 msg_step() { :; }; msg_ok() { :; }; msg_err() { :; }; msg_warn() { :; }

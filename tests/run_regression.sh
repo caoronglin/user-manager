@@ -443,6 +443,8 @@ run_p1() {
         USER_MANAGER_LOG_DIR="$PROJECT_ROOT/logs" \
         bash "$SCRIPT_DIR/test_backup_core.sh"
 
+    run_step "P1 backup and offline inventory scenarios" bash "$SCRIPT_DIR/test_backup_inventory_scenarios.sh"
+
     run_step "P1 VM core" env \
         SUDO_NONINTERACTIVE=1 \
         USER_MANAGER_DATA_BASE="$PROJECT_ROOT/data" \
